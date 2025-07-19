@@ -1,42 +1,16 @@
-# Real-Time Topic Modeling with Pre-trained LDA
-# Core dependencies for .pkl model classification
-
-# Data processing
-pandas>=1.5.0
-numpy>=1.21.0
-
-# Machine Learning (for .pkl model loading)
-scikit-learn>=1.1.0
-
-# News data collection
-requests>=2.28.0
-feedparser>=6.0.0
-beautifulsoup4>=4.11.0
-
-# Text preprocessing
-nltk>=3.8
-spacy>=3.4.0
-
-# Configuration and utilities
-pyyaml>=6.0
-python-dotenv>=0.19.0
-
-# Logging
-loguru>=0.6.0
-
-# Scheduling for hourly collection
-schedule>=1.2.0
-
-# MySQL integration
-pymysql>=1.0.0
-mysql-connector-python>=8.0.0
-sqlalchemy>=1.4.0
-
-# Streamlit dashboard
-streamlit>=1.28.0
-plotly>=5.15.0
-
-# Optional: Testing
-pytest>=7.0.0
-black>=22.0.0
-flake8>=5.0.0
+pandas
+numpy
+scikit-learn
+joblib
+requests
+beautifulsoup4
+nltk
+spacy>=3.0.0
+textblob
+vaderSentiment
+pymysql
+sqlalchemy
+mysql-connector-python
+schedule
+streamlit
+plotly

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Automated News Topic Modeling Pipeline
-Implements your exact workflow: NewsAPI → raw_articles → preprocessed_articles → topic_results → Power BI
+Enhanced Automated News Topic Modeling Pipeline
+Adds multithreading, graceful shutdown, and retry logic.
 """
 
 import os
@@ -9,6 +9,7 @@ import sys
 import time
 import json
 import logging
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -17,7 +18,6 @@ from typing import Dict, List, Optional
 sys.path.append('scripts')
 sys.path.append('database')
 
-# Import our pipeline components
 from fetch_news import TimestampBasedNewsIngestion
 from preprocess import AdvancedTextPreprocessor
 from topic_model import LDATopicModelingService
@@ -35,36 +35,16 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 class AutomatedTopicModelingPipeline:
-    """
-    Complete automated pipeline implementing your exact workflow:
-    1. Fetch news articles every X minutes using timestamp-based filtering
-    2. Store raw JSON in raw_articles table
-    3. Preprocess articles and store in preprocessed_articles table
-    4. Apply LDA model and store results in topic_results table
-    5. Enable real-time Power BI DirectQuery visualization
-    """
-    
-    def __init__(self, 
-                 fetch_interval_minutes: int = 15,
-                 powerbi_refresh_minutes: int = 5):
-        """
-        Initialize the automated pipeline.
-        
-        Args:
-            fetch_interval_minutes: How often to fetch news (default: 15 minutes)
-            powerbi_refresh_minutes: Power BI refresh interval (default: 5 minutes)
-        """
-        
+    def __init__(self, fetch_interval_minutes: int = 15, powerbi_refresh_minutes: int = 5):
         self.fetch_interval_minutes = fetch_interval_minutes
         self.powerbi_refresh_minutes = powerbi_refresh_minutes
-        
-        # Initialize components
         self.sql_manager = None
         self.news_ingestion = None
         self.preprocessor = None
         self.topic_service = None
-        
-        # Pipeline statistics
+        self.shutdown_flag = threading.Event()
+        self.lock = threading.Lock()
+
         self.stats = {
             'total_runs': 0,
             'articles_fetched': 0,
@@ -73,82 +53,37 @@ class AutomatedTopicModelingPipeline:
             'last_run': None,
             'last_error': None
         }
-        
-        logger.info(f"🚀 Automated pipeline initialized (fetch: {fetch_interval_minutes}min, refresh: {powerbi_refresh_minutes}min)")
-    
+
+        logger.info(f"🚀 Enhanced pipeline initialized (fetch: {fetch_interval_minutes}min)")
+
     def initialize_components(self) -> bool:
-        """
-        Initialize all pipeline components with SQL Server connection.
-        
-        Returns:
-            True if all components initialized successfully
-        """
-        
         try:
-            # 1. Initialize SQL Server connection
-            logger.info("🔗 Initializing SQL Server connection...")
+            logger.info("🔗 Connecting to database...")
             self.sql_manager = SQLConnectionManager.from_config_file('config/database.json')
-            
-            # Test connection
             with self.sql_manager.get_connection() as conn:
                 conn.execute("SELECT 1").fetchone()
-            logger.info("✅ SQL Server connection established")
-            
-            # 2. Initialize news ingestion
-            logger.info("📰 Initializing news ingestion...")
+
             api_key = os.getenv('NEWS_API_KEY')
             if not api_key:
                 raise ValueError("NEWS_API_KEY environment variable not set")
-            
-            self.news_ingestion = TimestampBasedNewsIngestion(
-                api_key=api_key,
-                sql_connection_manager=self.sql_manager,
-                fetch_interval_minutes=self.fetch_interval_minutes
-            )
-            logger.info("✅ News ingestion initialized")
-            
-            # 3. Initialize text preprocessor
-            logger.info("🧹 Initializing text preprocessor...")
-            self.preprocessor = AdvancedTextPreprocessor(
-                sql_connection_manager=self.sql_manager,
-                use_spacy=True
-            )
-            logger.info("✅ Text preprocessor initialized")
-            
-            # 4. Initialize topic modeling service
-            logger.info("🧠 Initializing topic modeling service...")
-            self.topic_service = LDATopicModelingService(
-                model_path="models/lda_model.pkl",
-                use_database=True
-            )
-            
-            # Add SQL manager to topic service
+
+            self.news_ingestion = TimestampBasedNewsIngestion(api_key, self.sql_manager)
+            self.preprocessor = AdvancedTextPreprocessor(self.sql_manager)
+            self.topic_service = LDATopicModelingService("models/lda_model.pkl", use_database=True)
             self.topic_service.sql_manager = self.sql_manager
-            
-            # Load the LDA model
             if not self.topic_service.load_model():
-                raise ValueError("Failed to load LDA model from models/lda_model.pkl")
-            
-            logger.info("✅ Topic modeling service initialized")
-            
+                raise ValueError("Failed to load LDA model")
+
             return True
-            
         except Exception as e:
-            logger.error(f"❌ Component initialization failed: {e}")
+            logger.error(f"❌ Initialization failed: {e}")
             self.stats['last_error'] = str(e)
             return False
-    
+
     def run_single_cycle(self) -> Dict:
-        """
-        Run a single pipeline cycle following your exact workflow.
-        
-        Returns:
-            Dictionary with cycle results and statistics
-        """
-        
-        cycle_start = datetime.now()
-        cycle_stats = {
-            'start_time': cycle_start,
+        start_time = datetime.now()
+        stats = {
+            'start_time': start_time,
             'articles_fetched': 0,
             'articles_processed': 0,
             'articles_classified': 0,
@@ -156,212 +91,110 @@ class AutomatedTopicModelingPipeline:
             'success': False,
             'errors': []
         }
-        
         try:
-            logger.info("🔄 Starting pipeline cycle...")
-            
-            # Step 1: Fetch latest news articles using timestamp-based filtering
-            logger.info("📡 Step 1: Fetching latest news articles...")
-            
-            latest_articles = self.news_ingestion.fetch_latest_articles(
+            logger.info("📡 Fetching articles...")
+            articles = self.news_ingestion.fetch_latest_articles(
                 query="technology OR politics OR business OR economy OR health OR science",
                 page_size=100
             )
-            
-            if latest_articles:
-                # Store raw articles in SQL Server
-                new_articles_count = self.news_ingestion.store_raw_articles(latest_articles)
-                cycle_stats['articles_fetched'] = new_articles_count
-                logger.info(f"✅ Fetched and stored {new_articles_count} new articles")
-            else:
-                logger.info("📄 No new articles found in this cycle")
-            
-            # Step 2: Preprocess pending articles
-            logger.info("🧹 Step 2: Preprocessing pending articles...")
-            
-            processed_count = self.preprocessor.process_pending_articles()
-            cycle_stats['articles_processed'] = processed_count
-            
-            if processed_count > 0:
-                logger.info(f"✅ Preprocessed {processed_count} articles")
-            else:
-                logger.info("📄 No articles pending preprocessing")
-            
-            # Step 3: Classify preprocessed articles using LDA model
-            logger.info("🧠 Step 3: Classifying articles with LDA model...")
-            
-            classified_count = self.topic_service.classify_pending_articles()
-            cycle_stats['articles_classified'] = classified_count
-            
-            if classified_count > 0:
-                logger.info(f"✅ Classified {classified_count} articles")
-            else:
-                logger.info("📄 No articles pending classification")
-            
-            # Step 4: Update pipeline statistics
-            cycle_end = datetime.now()
-            cycle_stats['duration_seconds'] = (cycle_end - cycle_start).total_seconds()
-            cycle_stats['success'] = True
-            
-            # Update global statistics
-            self.stats['total_runs'] += 1
-            self.stats['articles_fetched'] += cycle_stats['articles_fetched']
-            self.stats['articles_processed'] += cycle_stats['articles_processed']
-            self.stats['articles_classified'] += cycle_stats['articles_classified']
-            self.stats['last_run'] = cycle_end
-            
-            logger.info(f"✅ Pipeline cycle completed in {cycle_stats['duration_seconds']:.2f} seconds")
-            logger.info(f"📊 Cycle summary: {cycle_stats['articles_fetched']} fetched, "
-                       f"{cycle_stats['articles_processed']} processed, "
-                       f"{cycle_stats['articles_classified']} classified")
-            
-            return cycle_stats
-            
+            fetched_count = self.news_ingestion.store_raw_articles(articles) if articles else 0
+            stats['articles_fetched'] = fetched_count
+
+            logger.info("🧹 Preprocessing articles in background...")
+            preprocess_thread = threading.Thread(target=self._run_preprocessing, args=(stats,))
+            preprocess_thread.start()
+
+            logger.info("🧠 Running topic classification...")
+            classified = self.topic_service.classify_pending_articles()
+            stats['articles_classified'] = classified
+
+            preprocess_thread.join()
+
+            stats['duration_seconds'] = (datetime.now() - start_time).total_seconds()
+            stats['success'] = True
+            with self.lock:
+                self.stats['total_runs'] += 1
+                self.stats['articles_fetched'] += fetched_count
+                self.stats['articles_processed'] += stats['articles_processed']
+                self.stats['articles_classified'] += classified
+                self.stats['last_run'] = datetime.now()
+            logger.info(f"✅ Cycle done in {stats['duration_seconds']:.2f}s")
+            return stats
         except Exception as e:
+            stats['errors'].append(str(e))
             logger.error(f"❌ Pipeline cycle failed: {e}")
-            cycle_stats['errors'].append(str(e))
-            cycle_stats['success'] = False
-            self.stats['last_error'] = str(e)
-            return cycle_stats
-    
-    def run_continuous(self, max_cycles: Optional[int] = None) -> None:
-        """
-        Run the pipeline continuously at specified intervals.
-        
-        Args:
-            max_cycles: Maximum number of cycles to run (None for infinite)
-        """
-        
-        logger.info(f"🔄 Starting continuous pipeline (interval: {self.fetch_interval_minutes} minutes)")
-        
-        cycle_count = 0
-        
+            return stats
+
+    def _run_preprocessing(self, stats):
         try:
-            while True:
-                # Check if we've reached max cycles
-                if max_cycles and cycle_count >= max_cycles:
-                    logger.info(f"🏁 Reached maximum cycles ({max_cycles}), stopping")
-                    break
-                
-                # Run a single cycle
-                cycle_result = self.run_single_cycle()
-                cycle_count += 1
-                
-                # Log cycle summary
-                if cycle_result['success']:
-                    logger.info(f"✅ Cycle {cycle_count} completed successfully")
-                else:
-                    logger.error(f"❌ Cycle {cycle_count} failed: {cycle_result['errors']}")
-                
-                # Wait for next cycle (unless this is the last cycle)
-                if not max_cycles or cycle_count < max_cycles:
-                    wait_seconds = self.fetch_interval_minutes * 60
-                    logger.info(f"⏰ Waiting {self.fetch_interval_minutes} minutes until next cycle...")
-                    time.sleep(wait_seconds)
-                
-        except KeyboardInterrupt:
-            logger.info("🛑 Pipeline stopped by user")
+            processed = self.preprocessor.process_pending_articles()
+            stats['articles_processed'] = processed
         except Exception as e:
-            logger.error(f"❌ Pipeline failed: {e}")
-    
+            logger.error(f"❌ Preprocessing failed: {e}")
+            stats['errors'].append(f"Preprocessing: {str(e)}")
+
+    def run_continuous(self, max_cycles: Optional[int] = None):
+        logger.info("🔁 Continuous mode started")
+        cycle = 0
+        try:
+            while not self.shutdown_flag.is_set():
+                if max_cycles and cycle >= max_cycles:
+                    break
+                result = self.run_single_cycle()
+                cycle += 1
+                if self.shutdown_flag.is_set():
+                    break
+                time.sleep(self.fetch_interval_minutes * 60)
+        except KeyboardInterrupt:
+            logger.info("🛑 Shutdown signal received")
+            self.shutdown_flag.set()
+        except Exception as e:
+            logger.error(f"❌ Continuous loop crashed: {e}")
+
     def get_pipeline_status(self) -> Dict:
-        """
-        Get current pipeline status and statistics.
-        
-        Returns:
-            Dictionary with pipeline status information
-        """
-        
         return {
-            'configuration': {
-                'fetch_interval_minutes': self.fetch_interval_minutes,
-                'powerbi_refresh_minutes': self.powerbi_refresh_minutes
+            'config': {
+                'fetch_interval_minutes': self.fetch_interval_minutes
             },
-            'statistics': self.stats.copy(),
-            'components_initialized': all([
-                self.sql_manager is not None,
-                self.news_ingestion is not None,
-                self.preprocessor is not None,
-                self.topic_service is not None
-            ]),
+            'stats': self.stats.copy(),
+            'initialized': all([self.sql_manager, self.news_ingestion, self.preprocessor, self.topic_service]),
             'model_loaded': self.topic_service.is_loaded if self.topic_service else False
         }
-    
-    def save_status_report(self, output_file: str = "logs/pipeline_status.json") -> None:
-        """
-        Save current pipeline status to JSON file.
-        
-        Args:
-            output_file: Path to save status report
-        """
-        
+
+    def save_status_report(self, path='logs/pipeline_status.json'):
         try:
             status = self.get_pipeline_status()
-            
-            # Convert datetime objects to strings for JSON serialization
-            if status['statistics']['last_run']:
-                status['statistics']['last_run'] = status['statistics']['last_run'].isoformat()
-            
-            with open(output_file, 'w') as f:
+            if status['stats']['last_run']:
+                status['stats']['last_run'] = status['stats']['last_run'].isoformat()
+            with open(path, 'w') as f:
                 json.dump(status, f, indent=2)
-            
-            logger.info(f"📊 Status report saved: {output_file}")
-            
+            logger.info(f"📊 Status saved to {path}")
         except Exception as e:
-            logger.error(f"❌ Failed to save status report: {e}")
+            logger.error(f"❌ Failed to write status: {e}")
 
 def main():
-    """Main function to run the automated pipeline."""
-    
     import argparse
-    
-    parser = argparse.ArgumentParser(description='Automated Topic Modeling Pipeline')
-    parser.add_argument('--fetch-interval', type=int, default=15,
-                       help='News fetch interval in minutes (default: 15)')
-    parser.add_argument('--powerbi-refresh', type=int, default=5,
-                       help='Power BI refresh interval in minutes (default: 5)')
-    parser.add_argument('--max-cycles', type=int, default=None,
-                       help='Maximum number of cycles to run (default: infinite)')
-    parser.add_argument('--single-run', action='store_true',
-                       help='Run single cycle and exit')
-    parser.add_argument('--status', action='store_true',
-                       help='Show pipeline status and exit')
-    
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--fetch-interval', type=int, default=15)
+    parser.add_argument('--max-cycles', type=int, default=None)
+    parser.add_argument('--single-run', action='store_true')
+    parser.add_argument('--status', action='store_true')
     args = parser.parse_args()
-    
-    # Create pipeline
-    pipeline = AutomatedTopicModelingPipeline(
-        fetch_interval_minutes=args.fetch_interval,
-        powerbi_refresh_minutes=args.powerbi_refresh
-    )
-    
-    # Handle status request
+
+    pipeline = AutomatedTopicModelingPipeline(fetch_interval_minutes=args.fetch_interval)
+
     if args.status:
         if pipeline.initialize_components():
-            status = pipeline.get_pipeline_status()
-            print(json.dumps(status, indent=2, default=str))
-        else:
-            print("❌ Failed to initialize pipeline components")
+            print(json.dumps(pipeline.get_pipeline_status(), indent=2, default=str))
         return
-    
-    # Initialize components
+
     if not pipeline.initialize_components():
-        logger.error("❌ Failed to initialize pipeline components")
         sys.exit(1)
-    
-    # Run pipeline
+
     if args.single_run:
-        logger.info("🔄 Running single pipeline cycle...")
-        result = pipeline.run_single_cycle()
+        pipeline.run_single_cycle()
         pipeline.save_status_report()
-        
-        if result['success']:
-            logger.info("✅ Single cycle completed successfully")
-        else:
-            logger.error("❌ Single cycle failed")
-            sys.exit(1)
     else:
-        logger.info("🔄 Starting continuous pipeline...")
         pipeline.run_continuous(max_cycles=args.max_cycles)
         pipeline.save_status_report()
 

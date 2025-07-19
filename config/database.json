@@ -1,11 +1,7 @@
 {
-  "server": "localhost",
-  "database": "TopicModelingDB",
-  "username": "your_mysql_username",
-  "password": "your_mysql_password",
-  "port": 3306,
-  "driver": "mysql+pymysql",
-  "pool_size": 10,
-  "max_overflow": 20,
-  "pool_timeout": 30
+  "server": "MYSQL_SERVER",
+  "username": "MYSQL_USERNAME",
+  "password": "MYSQL_PASSWORD",
+  "database": "MYSQL_DATABASE",
+  "port": "MYSQL_PORT"
 }

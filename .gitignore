@@ -71,3 +71,28 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+
+# Ignore environment and config files
+config/.env
+config/.env.*
+config/database.json
+config/config.json
+
+# Ignore data and model outputs
+data/
+models/lda_model.pkl
+
+# Ignore logs
+logs/
+*.log
+
+# Ignore processed files and dashboard outputs
+data/processed/
+data/dashboard/
+news_*.csv
+classified_*.csv
+
+# Ignore Python cache and venv
+__pycache__/
+*.pyc
+venv/

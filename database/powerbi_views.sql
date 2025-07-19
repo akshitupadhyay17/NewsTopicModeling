@@ -1,13 +1,6 @@
--- =====================================================
--- Essential Power BI DirectQuery Views for MySQL
--- Optimized for real-time topic modeling dashboards
--- =====================================================
+ =====================================================
 
 USE TopicModelingDB;
-
--- =====================================================
--- CORE DASHBOARD VIEWS
--- =====================================================
 
 -- 1. Topic Summary (Main overview)
 CREATE OR REPLACE VIEW vw_topic_summary AS
@@ -141,10 +134,6 @@ FROM raw_articles ra
 LEFT JOIN preprocessed_articles pa ON ra.article_id = pa.article_id
 LEFT JOIN topic_results tr ON pa.preprocessed_id = tr.preprocessed_id
 WHERE ra.fetched_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR);
-
--- =====================================================
--- VERIFICATION
--- =====================================================
 
 SHOW FULL TABLES WHERE Table_type = 'VIEW';
 SELECT 'Power BI views created successfully' as status;
