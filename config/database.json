@@ -1,7 +1,0 @@
-{
-  "server": "MYSQL_SERVER",
-  "username": "MYSQL_USERNAME",
-  "password": "MYSQL_PASSWORD",
-  "database": "MYSQL_DATABASE",
-  "port": "MYSQL_PORT"
-}

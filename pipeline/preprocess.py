@@ -14,18 +14,18 @@ from nltk.corpus import stopwords
 from nltk.tokenize import word_tokenize
 from nltk.stem import WordNetLemmatizer
 
-from database.sql_connection import create_connection_from_config   # Fix
+from database.sql_connection import create_connection_from_config
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-def safe_nltk_download(package):
+def safe_nltk_download(pkg):
     try:
-        nltk.data.find(f'tokenizers/{package}')
+        nltk.data.find(f'corpora/{pkg}')
     except LookupError:
-        nltk.download(package)
+        nltk.download(pkg)
 
-# Use only at install/init:
+# Download required NLTK data at setup
 safe_nltk_download('punkt')
 safe_nltk_download('stopwords')
 safe_nltk_download('wordnet')
@@ -60,9 +60,10 @@ class AdvancedTextPreprocessor:
         text = self.url_pattern.sub('', text)
         text = self.email_pattern.sub('', text)
         text = self.special_chars.sub('', text)
-        text = re.sub(r'(.)\1{2,}', r'\1\1', text)   # collapse repeat
+        text = re.sub(r'(.)\1{2,}', r'\1\1', text)   # collapse excessive repeats
         text = self.whitespace.sub(' ', text).strip()
         if self.use_spacy and self.nlp:
+            # Only alphabetic, non-stopwords, lemmatized, lowercased
             return ' '.join([
                 token.lemma_.lower() for token in self.nlp(text)
                 if not token.is_stop and token.is_alpha
@@ -73,8 +74,9 @@ class AdvancedTextPreprocessor:
             return ' '.join([self.lemmatizer.lemmatize(t) for t in tokens])
 
     def process(self, batch_id=None):
+        # Always exclude articles already preprocessed
         query = """
-        SELECT article_id, title, description, content FROM raw_articles
+        SELECT article_id, title, description, content, batch_id FROM raw_articles
         WHERE article_id NOT IN (SELECT article_id FROM preprocessed_articles)
         """
         if batch_id:
@@ -82,46 +84,50 @@ class AdvancedTextPreprocessor:
         try:
             with self.sql_manager.get_connection() as conn:
                 df = pd.read_sql(query, conn)
-                logger.info(f"🧾 {len(df)} articles to preprocess")
-                if df.empty:
-                    return 0
-                results = []
-                for _, row in df.iterrows():
-                    full_text = f"{row['title']} {row['description']} {row['content']}"
-                    start = time.time()
-                    cleaned = self.preprocess_text(full_text)
-                    duration = int((time.time() - start) * 1000)
-                    if cleaned:
-                        results.append({
-                            'article_id': row['article_id'],
-                            'cleaned_text': cleaned,
-                            'tokens': json.dumps(cleaned.split()),
-                            'lemmatized_text': cleaned,
-                            'word_count': len(cleaned.split()),
-                            'preprocessing_duration_ms': duration
-                        })
-                result_df = pd.DataFrame(results)
-                if not result_df.empty:
-                    result_df['preprocessing_timestamp'] = pd.Timestamp.utcnow()
-                    # Use .to_sql or your object's bulk_insert_dataframe
-                    result_df.to_sql(
-                        'preprocessed_articles',
-                        self.sql_manager.engine,
-                        index=False,
-                        if_exists='append',
-                        method='multi'
-                    )
-                    logger.info(f"✅ {len(result_df)} preprocessed articles inserted")
-                    return len(result_df)
+            logger.info(f"🧾 {len(df)} articles to preprocess (batch={batch_id})")
+            if df.empty:
+                logger.info("No new articles to preprocess.")
                 return 0
+
+            results = []
+            for _, row in df.iterrows():
+                full_text = f"{row['title']} {row['description']} {row['content']}"
+                start = time.time()
+                cleaned = self.preprocess_text(full_text)
+                duration = (time.time() - start)
+                if cleaned:
+                    results.append({
+                        'article_id': row['article_id'],
+                        'cleaned_text': cleaned,
+                        'tokens': json.dumps(cleaned.split()),
+                        'lemmatized_text': cleaned,
+                        'word_count': len(cleaned.split()),
+                        'preprocessing_timestamp': pd.Timestamp.utcnow(),
+                        'preprocessing_duration_sec': round(duration, 3)
+                    })
+            result_df = pd.DataFrame(results)
+            if not result_df.empty:
+                # Write to DB
+                result_df.to_sql(
+                    'preprocessed_articles',
+                    self.sql_manager.engine,
+                    index=False,
+                    if_exists='append',
+                    method='multi'
+                )
+                logger.info(f"✅ {len(result_df)} preprocessed articles inserted (batch={batch_id})")
+                return len(result_df)
+            return 0
+
         except Exception as e:
-            logger.error(f"❌ Preprocessing failed: {e}")
+            logger.exception(f"❌ Preprocessing failed: {e}")
             return 0
 
 def run_nlp_pipeline(batch_id=None):
     conn = create_connection_from_config()
     processor = AdvancedTextPreprocessor(conn)
-    processor.process(batch_id=batch_id)
+    count = processor.process(batch_id=batch_id)
+    logger.info(f"Pipeline done for batch={batch_id}: {count} articles processed.")
 
 if __name__ == '__main__':
     run_nlp_pipeline()

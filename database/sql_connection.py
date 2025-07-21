@@ -1,53 +1,44 @@
 import os
 from pathlib import Path
-from dotenv import load_dotenv
-
-# Load environment variables from config/.env using absolute path
-env_path = Path(__file__).resolve().parent.parent / "config" / ".env"
-load_dotenv(dotenv_path=env_path)
-
-try:
-    import pymysql
-    pymysql.install_as_MySQLdb()
-except ImportError:
-    pymysql = None
-
+from contextlib import contextmanager
 import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import QueuePool
-import json
 import logging
 from datetime import datetime
-from contextlib import contextmanager
 import time
-import urllib.parse
 
-# Setup minimal logging (only WARNING and above)
+# Try to import Streamlit safely (for dashboard usage)
+try:
+    import streamlit as st
+    STREAMLIT_MODE = True
+except ImportError:
+    st = None
+    STREAMLIT_MODE = False
+
+# Logging setup
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(__name__)
 
 class SQLConnectionManager:
-    def __init__(
-        self,
-        server: str,
-        database: str,
-        username: str,
-        password: str,
-        driver: str = "mysql+pymysql",
-        trusted_connection: bool = False,
-        pool_size: int = 10,
-        max_overflow: int = 20,
-        pool_timeout: int = 30,
-        port: int = 3306,
-    ):
+    def __init__(self,
+                 server: str,
+                 database: str,
+                 username: str,
+                 password: str,
+                 driver: str = "mysql+pymysql",
+                 pool_size: int = 10,
+                 max_overflow: int = 20,
+                 pool_timeout: int = 30,
+                 port: int = 3306):
+
         self.server = server
         self.database = database
         self.username = username
         self.password = password
         self.driver = driver
         self.port = port
-        self.trusted_connection = trusted_connection
 
         self.connection_string = self._build_connection_string()
         self.engine = create_engine(
@@ -57,29 +48,23 @@ class SQLConnectionManager:
             max_overflow=max_overflow,
             pool_timeout=pool_timeout,
             pool_pre_ping=True,
-            echo=False,
+            echo=False
         )
         self.SessionLocal = sessionmaker(bind=self.engine)
         self._test_connection()
 
     def _build_connection_string(self) -> str:
-        if not self.username or not self.password:
-            raise ValueError("❌ Missing MySQL username or password in configuration.")
-
-        # URL encode the password and username
+        import urllib.parse
         username = urllib.parse.quote_plus(self.username)
         password = urllib.parse.quote_plus(self.password)
-
         return f"{self.driver}://{username}:{password}@{self.server}:{self.port}/{self.database}"
 
     def _test_connection(self):
         try:
             with self.engine.connect() as conn:
-                result = conn.execute(text("SELECT 1 as test"))
-                if result.fetchone()[0] != 1:
-                    raise Exception("Connection test failed")
+                result = conn.execute(text("SELECT 1"))
         except Exception as e:
-            logger.error(f"❌ Database connection failed: {e}")
+            logger.error(f"❌ DB connection test failed: {e}")
             raise
 
     @contextmanager
@@ -91,7 +76,7 @@ class SQLConnectionManager:
         except Exception as e:
             if conn:
                 conn.rollback()
-            logger.error(f"❌ Database operation failed: {e}")
+            logger.error(f"❌ Database error: {e}")
             raise
         finally:
             if conn:
@@ -105,101 +90,103 @@ class SQLConnectionManager:
             session.commit()
         except Exception as e:
             session.rollback()
-            logger.error(f"❌ Database session failed: {e}")
+            logger.error(f"❌ Session error: {e}")
             raise
         finally:
             session.close()
 
     def execute_query(self, query: str, params: dict = None) -> pd.DataFrame:
-        try:
-            with self.get_connection() as conn:
-                return pd.read_sql(query, conn, params=params)
-        except Exception as e:
-            logger.error(f"❌ Query execution failed: {e}")
-            raise
+        with self.get_connection() as conn:
+            return pd.read_sql(query, conn, params=params)
 
-    def get_connection_info(self) -> dict:
-        return {
-            "server": self.server,
-            "database": self.database,
-            "driver": self.driver,
-            "trusted_connection": self.trusted_connection,
-            "pool_size": self.engine.pool.size(),
-            "checked_out_connections": self.engine.pool.checkedout(),
-            "overflow_connections": self.engine.pool.overflow(),
-            "checked_in_connections": self.engine.pool.checkedin(),
-        }
+    def write_df(self, df: pd.DataFrame, table_name: str, if_exists="append"):
+        df.to_sql(table_name, self.engine, if_exists=if_exists, index=False)
 
-    def health_check(self) -> dict:
-        health_status = {
+    def get_metrics(self, batch_time=None):
+        """Fetch pipeline metrics (optionally filter by batch_time)."""
+        query = "SELECT * FROM pipeline_metrics"
+        if batch_time is not None:
+            query += " WHERE batch_time=%s"
+            params = [batch_time]
+        else:
+            params = None
+        return self.execute_query(query, params)
+
+    def health_check(self):
+        health = {
             "timestamp": datetime.now().isoformat(),
-            "connection_status": "UNKNOWN",
-            "response_time_ms": None,
+            "status": "UNKNOWN",
             "error": None,
             "server_time": None,
             "sql_version": None,
         }
         try:
-            start_time = time.time()
             with self.get_connection() as conn:
-                # Step 1: Get current time
-                time_result = conn.execute(text("SELECT NOW() AS `current_time`"))
-                row_time = time_result.fetchone()
-
-                # Step 2: Get MySQL version
-                version_result = conn.execute(text("SELECT VERSION() AS `version`"))
-                row_version = version_result.fetchone()
-
-                # Safely parse and update
-                health_status.update(
-                    {
-                        "connection_status": "HEALTHY",
-                        "response_time_ms": round((time.time() - start_time) * 1000, 2),
-                        "server_time": row_time[0].isoformat()
-                        if row_time and row_time[0]
-                        else None,
-                        "sql_version": str(row_version[0])[:100]
-                        if row_version and row_version[0]
-                        else None,
-                    }
-                )
-
+                res1 = conn.execute(text("SELECT NOW()"))
+                health["server_time"] = str(res1.fetchone()[0])
+                res2 = conn.execute(text("SELECT VERSION()"))
+                health["sql_version"] = str(res2.fetchone()[0])
+                health["status"] = "HEALTHY"
         except Exception as e:
-            health_status.update({"connection_status": "FAILED", "error": str(e)})
+            health["status"] = "FAILED"
+            health["error"] = str(e)
+        return health
 
-        return health_status
-
+# ------ Connection Factory Pattern ------
 
 def create_connection_from_config(
-    config_path: str = "config/database.json",
+    env_path: str = None,
+    config_path: str = "config/database.json"
 ) -> SQLConnectionManager:
-    try:
-        if os.path.exists(config_path):
-            with open(config_path, "r") as f:
-                config = json.load(f)
-        else:
-            config = {
-                "server": os.getenv("MYSQL_HOST", "localhost"),
-                "database": os.getenv("MYSQL_DATABASE", "TopicModelingDB"),
-                "username": os.getenv("MYSQL_USER"),
-                "password": os.getenv("MYSQL_PASSWORD"),
-                "port": int(os.getenv("MYSQL_PORT", 3306)),
-                "trusted_connection": False,
-            }
+    """
+    - If called from Streamlit (st.secrets present), uses secrets.
+    - If CLI or batch, uses config JSON, then .env, then os.environ (fallback).
+    """
+    # 1. Streamlit's secrets
+    if STREAMLIT_MODE and st.secrets.get("database", None):
+        creds = st.secrets["database"]
+        return SQLConnectionManager(
+            server=creds["host"],
+            database=creds["database"],
+            username=creds["user"],
+            password=creds["password"],
+            port=int(creds.get("port", 3306))
+        )
+
+    # 2. JSON config (when running as CLI, service, or cron)
+    if os.path.exists(config_path):
+        import json
+        with open(config_path, "r") as f:
+            config = json.load(f)
         return SQLConnectionManager(**config)
 
-    except Exception as e:
-        logger.error(f"❌ Failed to create connection from config: {e}")
-        raise
-
-
-def main():
+    # 3. .env or environment
+    dotenv_path = None
+    if env_path is None:
+        dotenv_path = Path(__file__).resolve().parent.parent / "config" / ".env"
+    else:
+        dotenv_path = env_path
     try:
-        conn_manager = create_connection_from_config()
-        print("✅ MySQL connection setup successful.")
-    except Exception as e:
-        print("❌ Connection setup failed:", e)
+        from dotenv import load_dotenv
+        load_dotenv(dotenv_path=dotenv_path)
+    except ImportError:
+        pass  # fine if not using dotenv
 
+    # Still attempt to get creds from env vars
+    return SQLConnectionManager(
+        server=os.getenv("MYSQL_HOST", "localhost"),
+        database=os.getenv("MYSQL_DATABASE", "topicdb"),
+        username=os.getenv("MYSQL_USER"),
+        password=os.getenv("MYSQL_PASSWORD"),
+        port=int(os.getenv("MYSQL_PORT", 3306)),
+    )
 
+# ------- Optional: simple test main -------
 if __name__ == "__main__":
-    main()
+    try:
+        sql_mgr = create_connection_from_config()
+        info = sql_mgr.health_check()
+        print("Connection health:", info)
+        print("✅ SQLConnectionManager is working.")
+    except Exception as e:
+        print("❌ Could not connect to database:", e)

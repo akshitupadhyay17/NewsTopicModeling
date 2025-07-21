@@ -1,0 +1,37 @@
+# config/params.yaml
+# Non-secret configuration for your topic modeling pipeline
+
+# Batch processing
+batch_duration_minutes: 20      # How long each batch is (minutes)
+rolling_window_hours: 24        # Hours to keep data before purging (i.e., rolling batch window)
+n_batches_to_keep: 72           # Number of recent batches to keep (24hrs * 60 / 20 = 72)
+
+# Deduplication settings
+dedup_fields: ["title", "content"]     # Fields to generate article hash for deduplication
+dedup_window_batches: 72               # Deduplicate new batch only against hashes in this window
+
+# Model settings
+model_version: "1.0"
+num_topics: 10
+min_word_count: 5
+topic_confidence_threshold: 0.60
+
+# Preprocessing settings
+remove_stopwords: true
+lemmatize: true
+
+# Window/resource management
+prune_after_each_batch: true           # Whether to trigger N-batch pruning after every pipeline run
+
+# Other operational config
+max_articles_per_batch: 5000
+retry_attempts: 2
+api_timeout_sec: 15
+
+# Logging/monitoring
+log_retention_days: 7
+dashboard_refresh_seconds: 30          # How often UI checks for new data
+
+# Advanced (keep for future extension)
+# dedup_strict_mode: true
+# keep_output_table_history: true      # Always keep full metrics in output table
