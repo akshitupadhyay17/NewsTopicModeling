@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import smtplib
 from email.message import EmailMessage
 import pandas as pd
-from sql_connection import create_connection_from_config
+from database.sql_connection import create_connection_from_config
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -15,7 +15,7 @@ class PipelineMonitor:
     def __init__(self, config):
         self.email_config = config.get("email")
         self.model_path = config.get("model_path", "models/lda_model.pkl")
-        self.log_path = config.get("log_path", "logs/pipeline.log")
+        self.log_path = config.get("log_path", "logs/automated_pipeline.log")  # <-- UPDATE HERE
         self.status_path = config.get("status_path", "logs/pipeline_status.json")
         self.sql_manager = create_connection_from_config()
 
@@ -30,7 +30,9 @@ class PipelineMonitor:
     def check_data_freshness(self):
         logger.info("📅 Checking data ingestion freshness...")
         try:
-            df = self.sql_manager.execute_query("SELECT MAX(ingestion_timestamp) as last_ingested FROM raw_articles")
+            sql = "SELECT MAX(ingestion_timestamp) as last_ingested FROM raw_articles"
+            with self.sql_manager.get_connection() as conn:
+                df = pd.read_sql(sql, conn)
             if not df.empty and df.iloc[0]['last_ingested']:
                 last_ingest = pd.to_datetime(df.iloc[0]['last_ingested'])
                 age_minutes = (datetime.utcnow() - last_ingest.to_pydatetime()).total_seconds() / 60
@@ -45,10 +47,12 @@ class PipelineMonitor:
     def check_model_output_quality(self):
         logger.info("📊 Checking model classification output...")
         try:
-            df = self.sql_manager.execute_query("""
-                SELECT confidence FROM topic_results
-                WHERE classification_timestamp > NOW() - INTERVAL 3 HOUR
-            """)
+            sql = (
+                "SELECT confidence FROM topic_results "
+                "WHERE classification_timestamp > datetime('now','-3 hours')"
+            )
+            with self.sql_manager.get_connection() as conn:
+                df = pd.read_sql(sql, conn)
             if df.empty:
                 logger.warning("⚠️ No topic classification found in last 3 hours")
                 return
@@ -76,10 +80,10 @@ class PipelineMonitor:
             if not os.path.exists(self.status_path):
                 logger.warning("⚠️ pipeline_status.json missing")
                 return
-
             with open(self.status_path) as f:
                 status = json.load(f)
-            last_run = datetime.fromisoformat(status['statistics']['last_run'])
+            # Change key here if your JSON root uses 'statistics'
+            last_run = datetime.fromisoformat(status['stats']['last_run'])
             mins_since = (datetime.utcnow() - last_run).total_seconds() / 60
             logger.info(f"📈 Last pipeline run: {last_run} ({mins_since:.1f} minutes ago)")
             if mins_since > 40:
@@ -103,11 +107,8 @@ class PipelineMonitor:
 
     def check_component_health(self):
         logger.info("🔧 Checking component health...")
-        # Check model file exists
         if not os.path.exists(self.model_path):
             logger.error("❌ LDA model file missing")
-
-        # Check NEWS_API_KEY
         if not os.getenv("NEWS_API_KEY"):
             logger.warning("⚠️ NEWS_API_KEY not found in environment")
 
@@ -140,9 +141,8 @@ if __name__ == "__main__":
             "port": int(os.getenv("SMTP_PORT", 587))
         },
         "model_path": "models/lda_model.pkl",
-        "log_path": "logs/pipeline.log",
+        "log_path": "logs/automated_pipeline.log",  # <--- Match your real logfile name
         "status_path": "logs/pipeline_status.json"
     }
-
     monitor = PipelineMonitor(CONFIG)
     monitor.run_all_checks()

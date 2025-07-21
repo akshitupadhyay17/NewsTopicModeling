@@ -14,14 +14,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 
-# Add scripts and database directories to path
-sys.path.append('scripts')
-sys.path.append('database')
+# Ensure logs directory exists
+os.makedirs('logs', exist_ok=True)
 
-from fetch_news import TimestampBasedNewsIngestion
-from preprocess import AdvancedTextPreprocessor
-from topic_model import LDATopicModelingService
-from sql_connection import SQLConnectionManager
+# Absolute imports according to your actual layout
+from scripts.fetch_news import TimestampBasedNewsIngestion
+from scripts.preprocess import AdvancedTextPreprocessor
+from topic_model import LDATopicModelService
+from database.sql_connection import create_connection_from_config
 
 # Setup logging
 logging.basicConfig(
@@ -35,9 +35,8 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 class AutomatedTopicModelingPipeline:
-    def __init__(self, fetch_interval_minutes: int = 15, powerbi_refresh_minutes: int = 5):
+    def __init__(self, fetch_interval_minutes: int = 15):
         self.fetch_interval_minutes = fetch_interval_minutes
-        self.powerbi_refresh_minutes = powerbi_refresh_minutes
         self.sql_manager = None
         self.news_ingestion = None
         self.preprocessor = None
@@ -54,12 +53,12 @@ class AutomatedTopicModelingPipeline:
             'last_error': None
         }
 
-        logger.info(f"🚀 Enhanced pipeline initialized (fetch: {fetch_interval_minutes}min)")
+        logger.info(f"🚀 Enhanced pipeline initialized (fetch: {fetch_interval_minutes} min)")
 
     def initialize_components(self) -> bool:
         try:
             logger.info("🔗 Connecting to database...")
-            self.sql_manager = SQLConnectionManager.from_config_file('config/database.json')
+            self.sql_manager = create_connection_from_config('config/database.json')
             with self.sql_manager.get_connection() as conn:
                 conn.execute("SELECT 1").fetchone()
 
@@ -69,11 +68,7 @@ class AutomatedTopicModelingPipeline:
 
             self.news_ingestion = TimestampBasedNewsIngestion(api_key, self.sql_manager)
             self.preprocessor = AdvancedTextPreprocessor(self.sql_manager)
-            self.topic_service = LDATopicModelingService("models/lda_model.pkl", use_database=True)
-            self.topic_service.sql_manager = self.sql_manager
-            if not self.topic_service.load_model():
-                raise ValueError("Failed to load LDA model")
-
+            self.topic_service = LDATopicModelService("models/lda_model.pkl")
             return True
         except Exception as e:
             logger.error(f"❌ Initialization failed: {e}")
@@ -93,20 +88,17 @@ class AutomatedTopicModelingPipeline:
         }
         try:
             logger.info("📡 Fetching articles...")
-            articles = self.news_ingestion.fetch_latest_articles(
-                query="technology OR politics OR business OR economy OR health OR science",
-                page_size=100
-            )
+            articles, batch_id = self.news_ingestion.fetch_latest_articles()
             fetched_count = self.news_ingestion.store_raw_articles(articles) if articles else 0
             stats['articles_fetched'] = fetched_count
 
-            logger.info("🧹 Preprocessing articles in background...")
-            preprocess_thread = threading.Thread(target=self._run_preprocessing, args=(stats,))
+            logger.info("🧹 Preprocessing articles in background (batch-aware)...")
+            preprocess_thread = threading.Thread(target=self._run_preprocessing, args=(stats, batch_id))
             preprocess_thread.start()
 
-            logger.info("🧠 Running topic classification...")
-            classified = self.topic_service.classify_pending_articles()
-            stats['articles_classified'] = classified
+            logger.info(f"🧠 Running topic classification for batch {batch_id}...")
+            classified = self.topic_service.classify_articles(batch_id=batch_id)
+            stats['articles_classified'] = classified.get("count", 0) if isinstance(classified, dict) else classified
 
             preprocess_thread.join()
 
@@ -116,7 +108,7 @@ class AutomatedTopicModelingPipeline:
                 self.stats['total_runs'] += 1
                 self.stats['articles_fetched'] += fetched_count
                 self.stats['articles_processed'] += stats['articles_processed']
-                self.stats['articles_classified'] += classified
+                self.stats['articles_classified'] += stats['articles_classified']
                 self.stats['last_run'] = datetime.now()
             logger.info(f"✅ Cycle done in {stats['duration_seconds']:.2f}s")
             return stats
@@ -125,9 +117,9 @@ class AutomatedTopicModelingPipeline:
             logger.error(f"❌ Pipeline cycle failed: {e}")
             return stats
 
-    def _run_preprocessing(self, stats):
+    def _run_preprocessing(self, stats, batch_id):
         try:
-            processed = self.preprocessor.process_pending_articles()
+            processed = self.preprocessor.process(batch_id=batch_id)
             stats['articles_processed'] = processed
         except Exception as e:
             logger.error(f"❌ Preprocessing failed: {e}")
@@ -158,7 +150,6 @@ class AutomatedTopicModelingPipeline:
             },
             'stats': self.stats.copy(),
             'initialized': all([self.sql_manager, self.news_ingestion, self.preprocessor, self.topic_service]),
-            'model_loaded': self.topic_service.is_loaded if self.topic_service else False
         }
 
     def save_status_report(self, path='logs/pipeline_status.json'):
