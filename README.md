@@ -62,8 +62,6 @@ A robust and production-ready solution for automated news ingestion, real-time t
     ```
     - Visit [http://localhost:8501](http://localhost:8501) to view the live dashboard.
 
----
-
 
 
 ## 🗂️ Project Structure
@@ -80,9 +78,11 @@ A robust and production-ready solution for automated news ingestion, real-time t
 ├── data/               # Raw and intermediate datasets (optional)
 ├── logs/               # Logs for pipeline executions and app monitoring
 ├── requirements.txt    # Python package dependencies
-└── README.md           # Project overview and usage instructions
+└── README.md           # 
+```
+Project overview and usage instructions
 
----
+
 
 ## 🔒 Security & Best Practices
 
