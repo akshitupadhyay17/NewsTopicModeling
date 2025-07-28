@@ -2,11 +2,15 @@
 Deduplication utilities for news article ingestion.
 Deduplication is performed within a rolling window of the latest N batches for efficiency.
 """
+import os
+import sys
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import hashlib
 import pandas as pd
 from typing import List
 from database.sql_connection import create_connection_from_config
+
 
 def compute_article_hash(row: pd.Series, fields: List[str] = ["title", "content"]) -> str:
     """Create a stable hash from selected fields (e.g., title+content)."""

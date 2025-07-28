@@ -1,4 +1,3 @@
-import os
 import re
 import json
 import time
@@ -6,6 +5,10 @@ import pandas as pd
 import numpy as np
 from typing import List, Dict, Optional, Set
 import logging
+import sys
+import os
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
 
 import nltk
 import spacy

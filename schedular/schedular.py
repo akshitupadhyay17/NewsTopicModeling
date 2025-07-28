@@ -1,16 +1,19 @@
 import os
+import sys
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import time
 import schedule
 import logging
 from pipeline.fetch_news import TimestampBasedNewsIngestion
 from database.sql_connection import create_connection_from_config
-from dotenv import load_dotenv
+from dotenv import load_dotenv, find_dotenv
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 def bootstrap():
     logger.info("✅ Starting application bootstrap phase...")
+    load_dotenv(find_dotenv("config/.env"))
     api_key = os.getenv("NEWS_API_KEY")
     if not api_key:
         logger.error("❌ NEWS_API_KEY is missing in environment.")

@@ -11,6 +11,7 @@ requests
 python-dotenv
 plotly
 schedule
-
+mysql-connector-python
+pyyaml
 # Only if using Gensim for LDA
 gensim

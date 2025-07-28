@@ -1,12 +1,15 @@
+import os
+import sys
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+import yaml
+
 import logging
 from database.sql_connection import create_connection_from_config
 from pipeline.preprocess import run_nlp_pipeline
-from topic_modelling_news_article.pipeline.topic_modelling import run_topic_model
+from pipeline.topic_modelling import run_topic_model
 from database.sql_exporter import SQLExporter
 
-# Import YAML for config support
-import yaml
-import os
+
 
 # Import the pruning utility
 from pipeline.maintenance import prune_to_latest_n_batches
@@ -14,10 +17,22 @@ from pipeline.maintenance import prune_to_latest_n_batches
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-def load_pipeline_params(config_path="config/params.yaml"):
-    with open(config_path) as f:
+
+def load_pipeline_params():
+    # Get the absolute path of the current script
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+
+    # Go up one level and enter the config directory
+    config_path = os.path.join(current_dir, "..", "config", "params.yaml")
+
+    if not os.path.exists(config_path):
+        raise FileNotFoundError(f"❌ params.yaml not found at {config_path}")
+
+    with open(config_path, "r") as f:
         params = yaml.safe_load(f)
+
     return params
+
 
 def run_topic_pipeline(batch_id=None):
     """
