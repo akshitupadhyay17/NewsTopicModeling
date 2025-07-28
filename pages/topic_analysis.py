@@ -2,15 +2,37 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 from sqlalchemy import create_engine
+from sqlalchemy.engine import URL
 
 st.set_page_config(layout="wide")
 st.title("🟢 Topic Analysis & Trends Dashboard")
 
-# Setup DB connection with Streamlit secrets
-db = st.secrets["database"]
-engine = create_engine(
-    f"mysql+pymysql://{db['user']}:{db['password']}@{db['host']}:{db['port']}/{db['database']}"
-)
+# --- Load Database Credentials ---
+try:
+    db = st.secrets["database"]
+    host = db["host"]
+    port = db.get("port", 3306)
+    user = db["user"]
+    password = db["password"]
+    database = db["database"]
+except KeyError as e:
+    st.error(f"❌ Missing key in database secrets: {e}")
+    st.stop()
+
+# --- Initialize SQLAlchemy Engine Safely ---
+try:
+    url = URL.create(
+        drivername="mysql+pymysql",
+        username=user,
+        password=password,
+        host=host,
+        port=port,
+        database=database
+    )
+    engine = create_engine(url)
+except Exception as e:
+    st.error(f"❌ Database connection error: {e}")
+    st.stop()
 
 # --- Data Loading ---
 with st.spinner("Loading topic modeling data..."):

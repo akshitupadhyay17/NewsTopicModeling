@@ -73,10 +73,7 @@ Thumbs.db
 *.temp
 
 # Ignore environment and config files
-config/.env
-config/.env.*
-config/database.json
-config/config.json
+config/*
 
 # Ignore data and model outputs
 data/
@@ -96,3 +93,4 @@ classified_*.csv
 __pycache__/
 *.pyc
 venv/
+.streamlit/*

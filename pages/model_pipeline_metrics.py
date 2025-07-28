@@ -2,27 +2,58 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 from sqlalchemy import create_engine
+from sqlalchemy.engine import URL
+import json
 
+# --- Page Config ---
 st.set_page_config(layout="wide")
 st.title("🟡 Model & Pipeline Metrics Dashboard")
 
-# --- Securely load DB credentials using Streamlit secrets ---
-db = st.secrets["database"]
-engine = create_engine(
-    f"mysql+pymysql://{db['user']}:{db['password']}@{db['host']}:{db['port']}/{db['database']}"
-)
+# --- Load DB Credentials ---
+try:
+    db = st.secrets["database"]
+    host = db["host"]
+    port = db.get("port", 3306)
+    user = db["user"]
+    password = db["password"]
+    database = db["database"]
+except KeyError as e:
+    st.error(f"❌ Missing database secret key: {e}")
+    st.stop()
 
-# --- Load Batch Metrics and Topic Results ---
-with st.spinner("Loading batch metrics ..."):
-    df_batches = pd.read_sql(
-        "SELECT * FROM batch_metrics ORDER BY batch_start DESC LIMIT 72",
-        con=engine
+# --- Debug Info ---
+st.write(f"🔌 Connecting to DB at host: `{host}`")
+
+# --- Initialize SQLAlchemy Engine Using URL.create ---
+try:
+    url = URL.create(
+        drivername="mysql+pymysql",
+        username=user,
+        password=password,
+        host=host,
+        port=port,
+        database=database
     )
-    df_batches['batch_start'] = pd.to_datetime(df_batches['batch_start'])
-    df_batches['batch_end'] = pd.to_datetime(df_batches['batch_end'])
+    engine = create_engine(url)
+except Exception as e:
+    st.error(f"❌ Failed to initialize database engine: {e}")
+    st.stop()
 
-# --- Deduplication Effectiveness: Per Batch ---
-st.subheader("Deduplication % per Batch")
+# --- Load Batch Metrics ---
+with st.spinner("📥 Loading batch metrics ..."):
+    try:
+        df_batches = pd.read_sql(
+            "SELECT * FROM batch_metrics ORDER BY batch_start DESC LIMIT 72",
+            con=engine
+        )
+        df_batches['batch_start'] = pd.to_datetime(df_batches['batch_start'])
+        df_batches['batch_end'] = pd.to_datetime(df_batches['batch_end'])
+    except Exception as e:
+        st.error(f"❌ Failed to load data from database: {e}")
+        st.stop()
+
+# --- Deduplication Effectiveness ---
+st.subheader("📉 Deduplication % per Batch")
 fig = px.line(
     df_batches,
     x="batch_start",
@@ -33,8 +64,8 @@ fig = px.line(
 fig.update_yaxes(ticksuffix="%")
 st.plotly_chart(fig, use_container_width=True)
 
-# --- Throughput: Unique & Raw Articles per Batch ---
-st.subheader("Batch Throughput")
+# --- Throughput Metrics ---
+st.subheader("📦 Batch Throughput")
 fig = px.bar(
     df_batches.sort_values("batch_start"),
     x="batch_start",
@@ -45,8 +76,8 @@ fig = px.bar(
 )
 st.plotly_chart(fig, use_container_width=True)
 
-# --- Preprocessing and Modeling Latency ---
-st.subheader("Processing Duration per Batch (Seconds)")
+# --- Latency Metrics ---
+st.subheader("⏱️ Processing Duration per Batch (Seconds)")
 fig = px.line(
     df_batches,
     x="batch_start",
@@ -57,8 +88,8 @@ fig = px.line(
 )
 st.plotly_chart(fig, use_container_width=True)
 
-# --- Batch Table Overview ---
-st.subheader("Batch Summary Table")
+# --- Batch Summary Table ---
+st.subheader("📊 Batch Summary Table")
 st.dataframe(
     df_batches[
         [
@@ -70,12 +101,15 @@ st.dataframe(
     use_container_width=True,
 )
 
-# --- Error/Health Logs ---
+# --- Optional: Health Logs ---
 try:
-    import json
     with open("logs/pipeline_status.json") as f:
         pipeline_status = json.load(f)
-    st.subheader("Health & Error Logs")
+    st.subheader("🧠 Health & Error Logs")
     st.json(pipeline_status)
-except Exception:
-    st.info("No pipeline_status.json found or could not be loaded.")
+except FileNotFoundError:
+    st.info("ℹ️ No `pipeline_status.json` found.")
+except json.JSONDecodeError:
+    st.warning("⚠️ Found `pipeline_status.json` but failed to parse it.")
+except Exception as e:
+    st.error(f"❌ Unexpected error while loading pipeline logs: {e}")
