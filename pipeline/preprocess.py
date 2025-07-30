@@ -1,36 +1,44 @@
 import os
 import sys
-import re
 import json
 import time
 import logging
 import pandas as pd
-import numpy as np
 from typing import Optional
-from bs4 import BeautifulSoup
-
+import re
 import nltk
-import spacy
-
 from nltk.corpus import stopwords
-from nltk.tokenize import word_tokenize
 from nltk.stem import WordNetLemmatizer
+from nltk.tokenize import word_tokenize
 
+# Add project root to path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
 from database.sql_connection import create_connection_from_config
 
-# Logging setup
-logging.basicConfig(level=logging.INFO)
+# Setup logging
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
-# Ensure required NLTK resources are downloaded
-def safe_nltk_download(pkg: str):
+# Safe NLTK downloads without timeout parameter
+def safe_nltk_download(package):
     try:
-        nltk.data.find(f'corpora/{pkg}')
+        nltk.data.find(f'tokenizers/{package}')
+        logger.info(f"✅ NLTK package {package} already available")
+        return True
     except LookupError:
-        nltk.download(pkg)
+        try:
+            logger.info(f"📥 Downloading NLTK package: {package}")
+            nltk.download(package, quiet=True)
+            logger.info(f"✅ NLTK package {package} downloaded")
+            return True
+        except Exception as e:
+            logger.warning(f"⚠️ Failed to download {package}: {e}")
+            return False
 
-for pkg in ['punkt', 'stopwords', 'wordnet', 'averaged_perceptron_tagger']:
+# Download required NLTK packages with error handling
+required_packages = ['punkt', 'stopwords', 'wordnet', 'averaged_perceptron_tagger']
+for pkg in required_packages:
     safe_nltk_download(pkg)
 
 # Preprocessing Class
@@ -50,35 +58,49 @@ class AdvancedTextPreprocessor:
         self.whitespace = re.compile(r'\s+')
 
     def _init_spacy(self):
-        self.nlp = None
         if self.use_spacy:
             try:
-                self.nlp = spacy.load("en_core_web_sm", disable=["parser", "ner"])
-                logger.info("✅ spaCy loaded successfully.")
-            except Exception as e:
-                logger.warning(f"⚠️ spaCy load failed: {e}. Falling back to NLTK.")
+                import spacy
+                self.nlp = spacy.load("en_core_web_sm")
+                logger.info("✅ SpaCy model loaded successfully")
+            except (ImportError, OSError):
+                logger.warning("⚠️ SpaCy not available, falling back to NLTK")
                 self.use_spacy = False
+                self.nlp = None
+        else:
+            self.nlp = None
 
     def preprocess_text(self, text: str) -> str:
         if not text or not isinstance(text, str):
             return ""
-        text = BeautifulSoup(text, "html.parser").get_text()
+        
+        # Basic cleaning
         text = self.url_pattern.sub('', text)
         text = self.email_pattern.sub('', text)
-        text = self.special_chars.sub('', text)
-        text = re.sub(r'(.)\1{2,}', r'\1\1', text)
+        text = self.special_chars.sub(' ', text)
+        text = text.lower()
         text = self.whitespace.sub(' ', text).strip()
-
+        
         if self.use_spacy and self.nlp:
-            return ' '.join([
-                token.lemma_.lower()
-                for token in self.nlp(text)
-                if token.is_alpha and not token.is_stop
-            ])
+            return self._preprocess_with_spacy(text)
         else:
-            tokens = word_tokenize(text.lower())
-            tokens = [t for t in tokens if t.isalpha() and t not in self.stopwords]
-            return ' '.join(self.lemmatizer.lemmatize(t) for t in tokens)
+            return self._preprocess_with_nltk(text)
+
+    def _preprocess_with_spacy(self, text: str) -> str:
+        doc = self.nlp(text)
+        tokens = [
+            token.lemma_ for token in doc
+            if not token.is_stop and not token.is_punct and len(token.text) > 2
+        ]
+        return ' '.join(tokens)
+
+    def _preprocess_with_nltk(self, text: str) -> str:
+        tokens = word_tokenize(text)
+        tokens = [
+            self.lemmatizer.lemmatize(token) for token in tokens
+            if token not in self.stopwords and len(token) > 2 and token.isalpha()
+        ]
+        return ' '.join(tokens)
 
     def process(self, batch_id: Optional[str] = None) -> int:
         query = """
@@ -147,6 +169,5 @@ def run_nlp_pipeline(batch_id: Optional[str] = None):
     logger.info(f"🧠 NLP pipeline complete for batch={batch_id}: {count} articles processed.")
     return count > 0
 
-if __name__ == '__main__':
-    batch_id = sys.argv[1] if len(sys.argv) > 1 else None
-    run_nlp_pipeline(batch_id)
+if __name__ == "__main__":
+    run_nlp_pipeline()

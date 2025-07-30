@@ -11,9 +11,15 @@ import hashlib
 import pandas as pd
 from typing import List, Set
 from database.sql_connection import create_connection_from_config
-from log_config import setup_logger
 
-logger = setup_logger(__name__)
+# Setup logging
+try:
+    from log_config import setup_logger
+    logger = setup_logger(__name__)
+except ImportError:
+    import logging
+    logging.basicConfig(level=logging.INFO)
+    logger = logging.getLogger(__name__)
 
 # Fields to consider for deduplication (can be extended)
 DEFAULT_HASH_FIELDS = ["title", "content"]
@@ -61,45 +67,56 @@ def get_recent_article_hashes(n_batches: int = 72, table: str = "raw_articles") 
     Fetch all article_hashes from the latest N batches from the DB.
     """
     conn = create_connection_from_config()
-    with conn.get_connection() as db_conn:
-        logger.info(f"🗂️ Fetching article hashes from last {n_batches} batches...")
-        recent_batches = pd.read_sql(
-            f"""
-            SELECT DISTINCT batch_id 
-            FROM (
-                SELECT batch_id, MAX(ingestion_timestamp) as ts 
-                FROM {table}
-                GROUP BY batch_id 
-                ORDER BY ts DESC 
-                LIMIT {n_batches}
-            ) recent
-            """,
-            db_conn
-        )["batch_id"].tolist()
+    try:
+        with conn.get_connection() as db_conn:
+            logger.info(f"🗂️ Fetching article hashes from last {n_batches} batches...")
+            
+            # Get recent batch IDs first
+            recent_batches_query = f"""
+                SELECT DISTINCT batch_id 
+                FROM (
+                    SELECT batch_id, MAX(ingestion_timestamp) as ts 
+                    FROM {table}
+                    WHERE batch_id IS NOT NULL
+                    GROUP BY batch_id 
+                    ORDER BY ts DESC 
+                    LIMIT {n_batches}
+                ) recent
+            """
+            recent_batches = pd.read_sql(recent_batches_query, db_conn)
+            
+            if recent_batches.empty:
+                logger.warning("⚠️ No recent batches found.")
+                return set()
 
-        if not recent_batches:
-            logger.warning("⚠️ No recent batches found.")
-            return set()
+            batch_list = recent_batches["batch_id"].tolist()
+            batch_placeholders = ",".join(f"'{b}'" for b in batch_list)
+            
+            # Get hashes from those batches
+            hashes_query = f"""
+                SELECT DISTINCT article_hash 
+                FROM {table} 
+                WHERE batch_id IN ({batch_placeholders}) 
+                AND article_hash IS NOT NULL
+            """
+            hashes_df = pd.read_sql(hashes_query, db_conn)
 
-        batch_placeholders = ",".join(f"'{b}'" for b in recent_batches)
-        hashes_df = pd.read_sql(
-            f"SELECT article_hash FROM {table} WHERE batch_id IN ({batch_placeholders})",
-            db_conn
-        )
-
-        hash_set = set(hashes_df["article_hash"].dropna().unique())
-        logger.info(f"🧠 Loaded {len(hash_set)} recent article hashes from DB.")
-        return hash_set
+            hash_set = set(hashes_df["article_hash"].dropna().unique())
+            logger.info(f"🧠 Loaded {len(hash_set)} recent article hashes from DB.")
+            return hash_set
+            
+    except Exception as e:
+        logger.error(f"❌ Failed to get recent hashes: {e}")
+        return set()
 
 def deduplicate_against_recent_batches(
     articles_df: pd.DataFrame,
-    n_batches: int = 72,
+    n_batches: int = 72,  # Last 72 batches (24 hours)
     table: str = "raw_articles",
     hash_fields: List[str] = DEFAULT_HASH_FIELDS
 ) -> pd.DataFrame:
     """
     Deduplicate incoming articles_df against article_hashes seen in latest N batches in DB.
-    Keeps only new, unseen articles.
     """
     if articles_df.empty:
         logger.warning("🚫 No articles provided for deduplication.")

@@ -13,5 +13,11 @@ plotly
 schedule
 mysql-connector-python
 pyyaml
-# Only if using Gensim for LDA
 gensim
+toml
+
+# Additional dependencies for robust deployment
+certifi>=2021.10.8
+urllib3>=1.26.0
+charset-normalizer>=2.0.0
+idna>=3.0

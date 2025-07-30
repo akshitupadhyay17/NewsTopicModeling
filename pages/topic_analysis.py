@@ -1,151 +1,141 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
 # --- Page Config ---
-st.set_page_config(layout="wide", page_title="🟢 Topic Trends Dashboard", page_icon="📊")
+st.set_page_config(layout="wide", page_title="📊 Topic Analysis", page_icon="📊")
 st.title("📊 Topic Analysis & Trends Dashboard")
 
-# --- Load DB Credentials ---
-try:
-    db = st.secrets["database"]
-    host = db["host"]
-    port = db.get("port", 3306)
-    user = db["user"]
-    password = db["password"]
-    database = db["database"]
-except KeyError as e:
-    st.error(f"❌ Missing key in database secrets: {e}")
-    st.stop()
-
-# --- Connect to DB ---
-try:
-    url = URL.create(
-        drivername="mysql+pymysql",
-        username=user,
-        password=password,
-        host=host,
-        port=port,
-        database=database
-    )
-    engine = create_engine(url)
-except Exception as e:
-    st.error(f"❌ Could not connect to database: {e}")
-    st.stop()
-
-# --- Load Data ---
-with st.spinner("📥 Fetching topic and batch data..."):
+# --- Database Connection Using Secrets ---
+@st.cache_resource
+def get_database_connection():
     try:
-        query_topics = """
-            SELECT tr.*, t.topic_label 
-            FROM topic_results tr 
-            JOIN topics t ON tr.topic_id = t.topic_id 
-            ORDER BY classification_timestamp DESC 
-            LIMIT 1000
-        """
-        df_topics = pd.read_sql(query_topics, con=engine)
-
-        query_batches = "SELECT * FROM batch_metrics ORDER BY batch_start DESC LIMIT 72"
-        df_batches = pd.read_sql(query_batches, con=engine)
-
+        db = st.secrets["database"]
+        url = URL.create(
+            drivername="mysql+pymysql",
+            username=db["user"],
+            password=db["password"],
+            host=db["host"],
+            port=db.get("port", 3306),
+            database=db["database"]
+        )
+        engine = create_engine(url, pool_pre_ping=True)
+        
+        # Test connection
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        
+        return engine
+        
     except Exception as e:
-        st.error(f"❌ Failed to fetch data: {e}")
-        df_topics = pd.DataFrame()
-        df_batches = pd.DataFrame()
+        st.error(f"❌ Database connection failed: {e}")
+        st.markdown("### 🔧 Troubleshooting:")
+        st.markdown("1. Check if MySQL server is running")
+        st.markdown("2. Verify credentials in `.streamlit/secrets.toml`")
+        st.markdown("3. Ensure database `TopicModelingDB` exists")
+        return None
 
-# --- Default Rendering ---
-if not df_batches.empty and not df_topics.empty:
-    latest_batch = df_batches.iloc[0]
-    st.markdown("### 📦 Latest Batch Metrics")
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("🔁 Deduplication", f"{100 * latest_batch['deduplication_percent']:.2f}%")
-    col2.metric("🧹 Unique Articles", int(latest_batch['unique_article_count']))
-    col3.metric("📰 Raw Articles", int(latest_batch['raw_article_count']))
-    col4.metric("🏷️ Topics Found", df_topics['topic_id'].nunique())
+engine = get_database_connection()
+if engine is None:
+    st.stop()
 
-    st.markdown("---")
+st.success("✅ Database connected successfully")
 
-    df_topics['classification_timestamp'] = pd.to_datetime(df_topics['classification_timestamp'])
-    df_topics['hour'] = df_topics['classification_timestamp'].dt.floor('H')
+# --- Enhanced Data Loading ---
+@st.cache_data(ttl=60)  # Cache for 1 minute
+def load_dashboard_data():
+    try:
+        with engine.connect() as conn:
+            # Check table counts
+            tables = ["raw_articles", "topic_results", "topics", "batch_metrics"]
+            table_counts = {}
+            
+            for table in tables:
+                try:
+                    result = conn.execute(text(f"SELECT COUNT(*) as count FROM {table}"))
+                    table_counts[table] = result.fetchone()[0]
+                except Exception as e:
+                    table_counts[table] = 0
+                    st.warning(f"⚠️ Table {table}: {e}")
+            
+            # Load topic data if available
+            df_topics = pd.DataFrame()
+            if table_counts.get("topic_results", 0) > 0 and table_counts.get("topics", 0) > 0:
+                df_topics = pd.read_sql("""
+                    SELECT tr.*, t.topic_label 
+                    FROM topic_results tr 
+                    JOIN topics t ON tr.topic_id = t.topic_id 
+                    ORDER BY tr.classification_timestamp DESC 
+                    LIMIT 1000
+                """, con=engine)
+            
+            return table_counts, df_topics
+            
+    except Exception as e:
+        st.error(f"❌ Error loading data: {e}")
+        return {}, pd.DataFrame()
 
-    # --- Topic Prevalence Over Time ---
-    st.subheader("📈 Topic Prevalence Over Time")
-    grouped = (
-        df_topics.groupby(['hour', 'topic_label'])
-        .size()
-        .reset_index(name='article_count')
-    )
-    fig = px.line(
-        grouped,
-        x='hour',
-        y='article_count',
-        color='topic_label',
-        title="Trends in Topic Mentions Over Time",
-        labels={"article_count": "Articles", "hour": "Hour"},
-        markers=True
-    )
-    fig.update_layout(margin=dict(t=30, b=10, l=10, r=10))
+# Load data
+table_counts, df_topics = load_dashboard_data()
+
+# --- Display Status ---
+st.subheader("📊 Database Status")
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("Raw Articles", table_counts.get("raw_articles", 0))
+col2.metric("Topic Results", table_counts.get("topic_results", 0))
+col3.metric("Topics", table_counts.get("topics", 0))
+col4.metric("Batch Metrics", table_counts.get("batch_metrics", 0))
+
+# --- Conditional Content ---
+if not df_topics.empty:
+    st.success(f"✅ Loaded {len(df_topics)} topic results")
+    
+    # Add your visualization code here
+    st.subheader("📈 Topic Distribution")
+    topic_counts = df_topics['topic_label'].value_counts()
+    fig = px.bar(x=topic_counts.index, y=topic_counts.values, 
+                 title="Articles per Topic")
     st.plotly_chart(fig, use_container_width=True)
-
-    # --- Topic Distribution in Latest Batch ---
-    st.subheader("📊 Topic Distribution in Latest Batch")
-    latest_batch_id = latest_batch['batch_id']
-    df_batch_topics = df_topics[df_topics['batch_id'] == latest_batch_id]
-
-    topic_counts = df_batch_topics['topic_label'].value_counts().reset_index()
-    topic_counts.columns = ['topic_label', 'article_count']
-
-    fig_bar = px.bar(
-        topic_counts,
-        x='topic_label',
-        y='article_count',
-        color='topic_label',
-        title="Article Count per Topic (Latest Batch)",
-        labels={'article_count': 'Articles', 'topic_label': 'Topic'},
-    )
-    fig_bar.update_layout(showlegend=False, margin=dict(t=40, b=30, l=10, r=10))
-    st.plotly_chart(fig_bar, use_container_width=True)
-
-    # --- Top Keywords Per Topic ---
-    st.subheader("📝 Top Keywords Per Topic")
-    selected_topic = st.selectbox("Select a topic to view keywords:", topic_counts['topic_label'].tolist())
-
-    selected_topic_df = df_batch_topics[df_batch_topics['topic_label'] == selected_topic]
-    topic_keywords = selected_topic_df.iloc[0].get('topic_keywords', '') if not selected_topic_df.empty else ''
-
-    if topic_keywords:
-        st.code(topic_keywords, language='text')
-    else:
-        st.info("No keywords available for this topic.")
-
-    # --- Latest Articles Table ---
-    st.subheader("📄 Recent Articles and Classifications")
-    columns_to_show = [
-        "article_id", "topic_label", "title", "confidence", "classification_timestamp"
-    ]
-    st.dataframe(
-        df_topics[columns_to_show]
-        .sort_values("classification_timestamp", ascending=False)
-        .head(30),
-        use_container_width=True
-    )
-
+    
 else:
-    st.warning("⚠️ No topic or batch data available yet.")
-    st.markdown("Please run `scheduler.py` or check if the pipeline has generated results.")
-    st.markdown("---")
-
-    # Empty graph placeholders
-    st.subheader("📈 Topic Prevalence Over Time")
-    st.info("This chart will appear once topic data is available.")
-
-    st.subheader("📊 Topic Distribution in Latest Batch")
-    st.info("Bar chart will populate once batch topics are detected.")
-
-    st.subheader("📝 Top Keywords Per Topic")
-    st.info("Dropdown and keywords will show when topic data is processed.")
-
-    st.subheader("📄 Recent Articles and Classifications")
-    st.info("The article classification table will appear here.")
+    st.warning("⚠️ No topic data available yet.")
+    
+    # Show actionable guidance
+    st.markdown("### 🚀 Start Data Collection")
+    
+    if st.button("🔄 Check Scheduler Status"):
+        st.rerun()
+    
+    if table_counts.get("raw_articles", 0) == 0:
+        st.info("📡 **Step 1:** Start news fetching")
+        st.code("python schedular/schedul_task.py")
+    elif table_counts.get("topic_results", 0) == 0:
+        st.info("🧠 **Step 2:** Waiting for topic modeling to complete...")
+    
+    # Manual trigger option
+    st.markdown("### 🔧 Manual Operations")
+    if st.button("📡 Fetch News Now"):
+        try:
+            from pipeline.fetch_news import TimestampBasedNewsIngestion
+            from database.sql_connection import create_connection_from_config
+            
+            api_key = st.secrets.get("NEWS_API_KEY")
+            if api_key:
+                conn = create_connection_from_config()
+                ingestor = TimestampBasedNewsIngestion(api_key, conn)
+                
+                with st.spinner("📡 Fetching latest news..."):
+                    articles, batch_id = ingestor.fetch_latest_articles()
+                    if articles:
+                        count = ingestor.store_raw_articles(articles)
+                        st.success(f"✅ Fetched {count} articles in batch {batch_id}")
+                        st.rerun()
+                    else:
+                        st.info("📭 No new articles available")
+            else:
+                st.error("❌ NEWS_API_KEY not configured in secrets")
+                
+        except Exception as e:
+            st.error(f"❌ Manual fetch failed: {e}")

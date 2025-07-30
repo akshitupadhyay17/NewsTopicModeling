@@ -145,4 +145,46 @@ JOIN topics t ON tr.topic_id = t.topic_id;
 SHOW TABLES;
 SELECT COUNT(*) AS total_topics FROM topics;
 SELECT '✅ Database schema created successfully' AS status;
-CREATE INDEX idx_article_hash ON raw_articles(article_hash);
+
+
+
+
+-- ========================================
+-- 1. Batch Metrics Table
+-- Tracks ETL batch statistics and timing
+-- ========================================
+CREATE TABLE IF NOT EXISTS batch_metrics (
+    batch_id VARCHAR(64) PRIMARY KEY,
+    batch_start TIMESTAMP NOT NULL,
+    batch_end TIMESTAMP NULL,  -- Changed from NOT NULL to NULL
+    raw_article_count INT NOT NULL,
+    unique_article_count INT NOT NULL,
+    deduplication_percent FLOAT NOT NULL,
+    preprocessing_duration_sec FLOAT DEFAULT NULL,
+    lda_duration_sec FLOAT DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ========================================
+-- 4. Topics Table (Add sample data)
+-- ========================================
+CREATE TABLE IF NOT EXISTS topics (
+    topic_id INT PRIMARY KEY,
+    topic_label VARCHAR(100) NOT NULL,
+    keywords TEXT,
+    description TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Insert sample topics for testing
+INSERT IGNORE INTO topics (topic_id, topic_label, keywords, description) VALUES
+(0, 'Technology', 'technology,software,AI,programming,computer', 'Technology and software development'),
+(1, 'Business', 'business,finance,economy,market,company', 'Business and financial news'),
+(2, 'Science', 'science,research,study,discovery,medical', 'Scientific research and discoveries'),
+(3, 'Sports', 'sports,game,team,player,championship', 'Sports and athletic events'),
+(4, 'Politics', 'politics,government,election,policy,law', 'Political news and government'),
+(5, 'Health', 'health,medical,doctor,treatment,disease', 'Health and medical information'),
+(6, 'Entertainment', 'entertainment,movie,music,celebrity,show', 'Entertainment and media'),
+(7, 'Education', 'education,school,student,university,learning', 'Educational news and information'),
+(8, 'Environment', 'environment,climate,nature,green,sustainability', 'Environmental and climate news'),
+(9, 'General', 'news,update,information,report,article', 'General news and miscellaneous topics');

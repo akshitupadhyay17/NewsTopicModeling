@@ -2,199 +2,189 @@ import os
 import sys
 import json
 import logging
-import pandas as pd
-from datetime import datetime
-from pathlib import Path
 from contextlib import contextmanager
 from sqlalchemy import create_engine, text
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import QueuePool
+from typing import Optional, Dict, Any
+import streamlit as st
+from sqlalchemy.engine import URL
 
-# Add project root to sys.path
+# Add project root to path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from log_config import setup_logger
 
-# ------------------------ STREAMLIT MODE DETECTION ------------------------
-try:
-    import streamlit as st
-    STREAMLIT_MODE = not os.getenv("DISABLE_STREAMLIT", "false").lower() in ("1", "true")
-except ImportError:
-    st = None
-    STREAMLIT_MODE = False
+logger = setup_logger("sql_connection")
 
-# ------------------------ LOGGING SETUP ------------------------
-try:
-    from log_config import setup_logger
-    logger = setup_logger(__name__)
-except Exception:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-    logger = logging.getLogger("fallback_logger")
-
-# ------------------------ SQL CONNECTION MANAGER ------------------------
 class SQLConnectionManager:
-    def __init__(self, server, database, username, password, driver="mysql+pymysql", port=3306,
-                 pool_size=10, max_overflow=20, pool_timeout=30):
-        self.server = server.strip("@").strip()
-        self.database = database.strip()
-        self.username = username.strip()
-        self.password = password
-        self.driver = driver
-        self.port = self._safe_int(port)
+    def __init__(self, config_path: str = None):
+        if config_path is None:
+            project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+            config_path = os.path.join(project_root, "config", "database.json")
+        
+        self.config_path = config_path
+        self.engine = None
+        self._load_config()
+        self._create_engine()
 
-        self.connection_string = self._build_connection_string()
-        logger.info("🔐 Using database connection string [REDACTED FOR SECURITY]")
-
-        self.engine = create_engine(
-            self.connection_string,
-            poolclass=QueuePool,
-            pool_size=pool_size,
-            max_overflow=max_overflow,
-            pool_timeout=pool_timeout,
-            pool_pre_ping=True,
-            echo=False,
-        )
-        self.SessionLocal = sessionmaker(bind=self.engine)
-
-        self._test_connection()
-
-    def _safe_int(self, val, default=3306):
+    def _load_config(self):
+        """Load database configuration with error handling"""
         try:
-            return int(val)
-        except (TypeError, ValueError):
-            return default
+            with open(self.config_path, 'r') as f:
+                self.config = json.load(f)
+            logger.debug("✅ Database config loaded successfully")
+        except FileNotFoundError:
+            logger.error(f"❌ Database config file not found: {self.config_path}")
+            raise
+        except json.JSONDecodeError as e:
+            logger.error(f"❌ Invalid JSON in database config: {e}")
+            raise
 
-    def _build_connection_string(self):
-        import urllib.parse
-        user = urllib.parse.quote_plus(self.username)
-        pwd = urllib.parse.quote_plus(self.password)
-        return f"{self.driver}://{user}:{pwd}@{self.server}:{self.port}/{self.database}"
-
-    def _test_connection(self):
+    def _create_engine(self):
+        """Create SQLAlchemy engine with connection pooling"""
         try:
+            connection_string = (
+                f"{self.config['driver']}://"
+                f"{self.config['username']}:{self.config['password']}@"
+                f"{self.config['server']}:{self.config['port']}/"
+                f"{self.config['database']}"
+            )
+            
+            self.engine = create_engine(
+                connection_string,
+                poolclass=QueuePool,
+                pool_size=10,
+                max_overflow=20,
+                pool_timeout=30,
+                pool_pre_ping=True,
+                echo=False
+            )
+            
+            # Test connection
             with self.engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
-            logger.info("✅ Database connection test succeeded")
+            
+            logger.info("✅ Database engine created and tested successfully")
+            
         except Exception as e:
-            logger.error(f"❌ DB connection test failed: {e}")
+            logger.error(f"❌ Failed to create database engine: {e}")
             raise
 
     @contextmanager
     def get_connection(self):
-        conn = None
+        """Context manager for database connections"""
+        connection = None
         try:
-            conn = self.engine.connect()
-            yield conn
+            connection = self.engine.connect()
+            yield connection
         except Exception as e:
-            logger.error(f"❌ Connection error: {e}")
+            if connection:
+                connection.rollback()
+            logger.error(f"❌ Database connection error: {e}")
             raise
         finally:
-            if conn:
-                conn.close()
+            if connection:
+                connection.close()
 
-    @contextmanager
-    def get_session(self):
-        session = self.SessionLocal()
-        try:
-            yield session
-            session.commit()
-        except Exception as e:
-            session.rollback()
-            logger.error(f"❌ Session error: {e}")
-            raise
-        finally:
-            session.close()
-
-    def execute_query(self, query: str, params: dict = None) -> pd.DataFrame:
-        with self.get_connection() as conn:
-            return pd.read_sql(query, conn, params=params)
-
-    def write_df(self, df: pd.DataFrame, table_name: str, if_exists="append"):
-        df.to_sql(table_name, self.engine, if_exists=if_exists, index=False)
-
-    def get_metrics(self, batch_time=None):
-        query = "SELECT * FROM pipeline_metrics"
-        if batch_time:
-            query += " WHERE batch_time = %s"
-            return self.execute_query(query, [batch_time])
-        return self.execute_query(query)
-
-    def health_check(self):
-        health = {
-            "timestamp": datetime.now().isoformat(),
-            "status": "UNKNOWN",
-            "error": None,
-            "server_time": None,
-            "sql_version": None,
-        }
+    def test_connection(self) -> bool:
+        """Test database connectivity"""
         try:
             with self.get_connection() as conn:
-                health["server_time"] = str(conn.execute(text("SELECT NOW()")).fetchone()[0])
-                health["sql_version"] = str(conn.execute(text("SELECT VERSION()")).fetchone()[0])
-                health["status"] = "HEALTHY"
+                result = conn.execute(text("SELECT 1 as test"))
+                return result.fetchone()[0] == 1
         except Exception as e:
-            health["status"] = "FAILED"
-            health["error"] = str(e)
-        return health
+            logger.error(f"❌ Connection test failed: {e}")
+            return False
 
-    def dispose(self):
-        self.engine.dispose()
-        logger.info("🧹 SQL engine disposed.")
-
-
-# ------------------------ CONFIG LOADER ------------------------
-def create_connection_from_config(env_path=None, config_path="config/database.json") -> SQLConnectionManager:
-    logger.info("🛠️ Trying to load DB config...")
-
-    # 1. Streamlit secrets
-    if STREAMLIT_MODE and st and hasattr(st, "secrets") and "database" in st.secrets:
-        creds = st.secrets["database"]
-        logger.info("📦 Loaded DB config from Streamlit secrets")
-        return SQLConnectionManager(
-            server=creds.get("host", "localhost"),
-            database=creds.get("database", "topicmodelingdb"),
-            username=creds.get("user"),
-            password=creds.get("password"),
-            port=creds.get("port", 3306),
-        )
-
-    # 2. JSON config file
-    if os.path.exists(config_path):
+    def get_table_info(self, table_name: str) -> Optional[Dict[str, Any]]:
+        """Get information about a specific table"""
         try:
-            with open(config_path, "r", encoding="utf-8") as f:
-                config = json.load(f)
-            logger.info(f"📁 Loaded DB config from JSON: {config_path}")
-            return SQLConnectionManager(**config)
-        except UnicodeDecodeError as ue:
-            logger.error(f"❌ Unicode error while reading {config_path}: {ue}")
-            raise
+            with self.get_connection() as conn:
+                # Check if table exists
+                result = conn.execute(text("""
+                    SELECT COUNT(*) as count 
+                    FROM information_schema.tables 
+                    WHERE table_schema = :db_name AND table_name = :table_name
+                """), {"db_name": self.config['database'], "table_name": table_name})
+                
+                if result.fetchone()[0] == 0:
+                    return None
+                
+                # Get row count
+                count_result = conn.execute(text(f"SELECT COUNT(*) as count FROM {table_name}"))
+                row_count = count_result.fetchone()[0]
+                
+                return {
+                    "table_name": table_name,
+                    "row_count": row_count,
+                    "exists": True
+                }
+                
+        except Exception as e:
+            logger.error(f"❌ Error getting table info for {table_name}: {e}")
+            return None
 
-    # 3. Environment variables or .env
-    dotenv_path = env_path or Path(__file__).resolve().parent.parent / "config" / ".env"
+def create_connection_from_config():
+    """Create database connection using Streamlit secrets or config fallback"""
     try:
-        from dotenv import load_dotenv
-        if dotenv_path.exists():
-            load_dotenv(dotenv_path=dotenv_path)
-            logger.info(f"📄 Loaded .env variables from {dotenv_path}")
-    except ImportError:
-        logger.warning("⚠️ python-dotenv not installed; skipping .env loading")
-
-    server = os.getenv("MYSQL_HOST", "localhost")
-    database = os.getenv("MYSQL_DATABASE", "topicmodelingdb")
-    username = os.getenv("MYSQL_USER")
-    password = os.getenv("MYSQL_PASSWORD")
-    port = os.getenv("MYSQL_PORT", "3306")
-
-    logger.info("🌐 Loaded DB config from environment")
-
-    if not username or not password:
-        raise ValueError("❌ DB credentials not found in env or secrets")
-
-    return SQLConnectionManager(
-        server=server,
-        database=database,
-        username=username,
-        password=password,
-        port=int(port),
-    )
+        # Try Streamlit secrets first
+        db_config = st.secrets["database"]
+        logger.info("📦 Loaded DB config from Streamlit secrets")
+        
+        url = URL.create(
+            drivername="mysql+pymysql",
+            username=db_config["user"],
+            password=db_config["password"],
+            host=db_config["host"],
+            port=db_config.get("port", 3306),
+            database=db_config["database"]
+        )
+        
+    except Exception as e:
+        # Fallback to config file
+        logger.info("📁 Falling back to config/database.json")
+        config_path = os.path.join(os.path.dirname(__file__), "..", "config", "database.json")
+        
+        with open(config_path, 'r') as f:
+            db_config = json.load(f)
+        
+        url = URL.create(
+            drivername=db_config["driver"],
+            username=db_config["username"],
+            password=db_config["password"],
+            host=db_config["server"],
+            port=db_config["port"],
+            database=db_config["database"]
+        )
+    
+    engine = create_engine(url, pool_pre_ping=True)
+    
+    # Create a simple connection manager without config file dependency
+    class SimpleConnectionManager:
+        def __init__(self, engine):
+            self.engine = engine
+        
+        def get_connection(self):
+            return self.engine.connect()
+        
+        def test_connection(self):
+            try:
+                with self.engine.connect() as conn:
+                    conn.execute(text("SELECT 1"))
+                return True
+            except Exception as e:
+                logger.error(f"Connection test failed: {e}")
+                return False
+        
+        def get_table_info(self, table_name):
+            try:
+                with self.engine.connect() as conn:
+                    result = conn.execute(text(f"SELECT COUNT(*) FROM {table_name}"))
+                    count = result.scalar()
+                    return {"row_count": count}
+            except Exception:
+                return None
+    
+    return SimpleConnectionManager(engine)
 
 
 # ------------------------ DEBUG STANDALONE RUN ------------------------
