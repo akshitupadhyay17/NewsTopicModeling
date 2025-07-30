@@ -1,17 +1,24 @@
+<<<<<<< HEAD
 import os
 import sys
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+=======
+>>>>>>> 4a34ab0bc8cc6629d17d0b210d886db3e672a4a3
 import json
 import time
 import logging
 import numpy as np
 import pandas as pd
 from typing import Dict, List, Any, Optional
+import sys
+import os
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from database.sql_connection import create_connection_from_config
 from pipeline.preprocess import AdvancedTextPreprocessor
 import pickle
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)

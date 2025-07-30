@@ -1,8 +1,22 @@
+import os
+import sys
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+import yaml
+
 import logging
+<<<<<<< HEAD
 import sys
 import yaml
 import os
 from utils.file_utils import get_last_batch_id, save_last_batch_id
+=======
+from database.sql_connection import create_connection_from_config
+from pipeline.preprocess import run_nlp_pipeline
+from pipeline.topic_modelling import run_topic_model
+from database.sql_exporter import SQLExporter
+
+
+>>>>>>> 4a34ab0bc8cc6629d17d0b210d886db3e672a4a3
 
 
 # --- Ensure Root Directory is in sys.path ---
@@ -23,6 +37,7 @@ from pipeline.maintenance import prune_to_latest_n_batches
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("pipeline_runner")
 
+<<<<<<< HEAD
 # --- Config Loader ---
 def load_pipeline_params(config_path=os.path.join(PROJECT_ROOT, "config", "params.yaml")):
     try:
@@ -36,6 +51,33 @@ def load_pipeline_params(config_path=os.path.join(PROJECT_ROOT, "config", "param
 def run_topic_pipeline(batch_id):
     logger.info(f"🚀 Starting topic modeling pipeline for batch: {batch_id}")
 
+=======
+
+def load_pipeline_params():
+    # Get the absolute path of the current script
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+
+    # Go up one level and enter the config directory
+    config_path = os.path.join(current_dir, "..", "config", "params.yaml")
+
+    if not os.path.exists(config_path):
+        raise FileNotFoundError(f"❌ params.yaml not found at {config_path}")
+
+    with open(config_path, "r") as f:
+        params = yaml.safe_load(f)
+
+    return params
+
+
+def run_topic_pipeline(batch_id=None):
+    """
+    Runs the full topic modeling pipeline for a given batch:
+        1. NLP preprocessing
+        2. Topic modeling
+        3. Export results to database
+        4. Prune raw/preprocessed tables to rolling window
+    """
+>>>>>>> 4a34ab0bc8cc6629d17d0b210d886db3e672a4a3
     params = load_pipeline_params()
     n_batches_to_keep = params.get("n_batches_to_keep", 72)
     prune_after_each_batch = params.get("prune_after_each_batch", True)

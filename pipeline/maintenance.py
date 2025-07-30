@@ -4,7 +4,12 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import pandas as pd
 import logging
+import os
+import sys
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
 from database.sql_connection import create_connection_from_config
+
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
