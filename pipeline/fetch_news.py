@@ -10,7 +10,7 @@ import io
 from datetime import datetime, timezone, timedelta
 from threading import Thread
 from typing import List, Tuple
-from deduplication import deduplicate_against_recent_batches
+from pipeline.deduplication import deduplicate_against_recent_batches
 
 # --- Fix stdout for emoji compatibility ---
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
