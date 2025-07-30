@@ -1,88 +1,125 @@
 import streamlit as st
 import os
+import sys
+import subprocess
+import json
+from datetime import datetime, timedelta
 
+# --- Path Fix ---
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-# Load environment variables from .env if available
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
+# --- Local Imports ---
+from dotenv import load_dotenv
+from log_config import setup_logger
+from scheduler.schedul_task import bootstrap_if_needed  # First-time setup
+from utils.file_utils import get_last_batch_id  # Correct import
 
-# Utility function to safely convert values to int
-def safe_int(val, default=3306):
+# --- Load Env Variables ---
+load_dotenv("config/.env")
+
+# --- Logger Setup ---
+logger = setup_logger("streamlit_app")
+logger.info("✅ Streamlit app loaded.")
+
+# --- Launch Background Scheduler ---
+def launch_scheduler():
     try:
-        return int(val)
-    except (TypeError, ValueError):
-        return default
+        scheduler_path = os.path.join("scheduler", "schedule_task.py")
+        cmd = "tasklist" if os.name == "nt" else "ps aux"
+        running = os.popen(cmd).read()
 
-# Retrieve secret from Streamlit or fallback to env
-def get_secret(key: str, default=None):
-    return st.secrets.get(key, os.environ.get(key, default))
+        if "schedule_task.py" not in running:
+            subprocess.Popen(
+                [sys.executable, scheduler_path],
+                cwd=os.path.dirname(os.path.abspath(__file__)),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+            logger.info("✅ schedule_task.py launched in background.")
+        else:
+            logger.info("ℹ️ schedule_task.py already running.")
+    except Exception as e:
+        logger.exception(f"❌ Failed to start scheduler: {e}")
 
-# Retrieve database credentials from secrets or env
-def get_db_creds() -> dict:
-    db_info = st.secrets.get("database", {})
-    if db_info:
-        return {
-            "host": db_info.get("host", "localhost"),
-            "user": db_info.get("user", "root"),
-            "password": db_info.get("password", ""),
-            "database": db_info.get("database", "topicmodelingdb"),
-            "port": safe_int(db_info.get("port", 3306)),
-        }
-    else:
-        return {
-            "host": os.environ.get("DB_HOST", "localhost"),
-            "user": os.environ.get("DB_USER", "root"),
-            "password": os.environ.get("DB_PASSWORD", ""),
-            "database": os.environ.get("DB_NAME", "topicmodelingdb"),
-            "port": safe_int(os.environ.get("DB_PORT", 3306)),
-        }
+# --- One-Time Bootstrap for DB + Pipeline ---
+if "bootstrap_done" not in st.session_state:
+    try:
+        bootstrap_if_needed()
+        st.session_state.bootstrap_done = True
+        logger.info("✅ Bootstrap complete on first load.")
+    except Exception as e:
+        logger.exception("❌ Bootstrap failed.")
+        st.error(f"Bootstrap failed: {e}")
 
-# ------------------ Streamlit App Starts Here ------------------
+# --- Auto-refresh Every 5 Minutes ---
+REFRESH_INTERVAL = timedelta(minutes=5)
+now = datetime.now()
+if "last_refresh" not in st.session_state:
+    st.session_state.last_refresh = now
+if now - st.session_state.last_refresh >= REFRESH_INTERVAL:
+    st.session_state.last_refresh = now
+    st.experimental_rerun()
 
-st.set_page_config(
-    page_title="News Topic Modeling Dashboard",
-    page_icon="📰",
-    layout="wide"
-)
+# --- Streamlit UI Setup ---
+st.set_page_config(page_title="📰 News Topic Modeling", layout="wide")
+st.title("🧠 News Topic Modeling Dashboard")
 
-# Load API key and DB creds
-api_key = get_secret("NEWS_API_KEY")
-db_creds = get_db_creds()
-
-# Extract DB details
-db_host = db_creds.get("host")
-db_user = db_creds.get("user")
-db_password = db_creds.get("password")
-db_database = db_creds.get("database")
-db_port = db_creds.get("port")
-
-# Mask the API key when displaying
-key_display = "Not found" if not api_key else "****" + str(api_key)[-5:]
-st.caption(f"🔐 API key loaded: {key_display}")
-
-# App title and instructions
-st.title("📰 News Topic Modeling & Pipeline Dashboard")
 st.markdown("""
-This multi-page dashboard enables:
-- Real-time topic analysis of ingested news articles
-- Monitoring of model and pipeline health metrics
-- Drill-down into recent batches, deduplication, and trends
+Welcome to the **News Topic Modeling Interface**!  
 
-**Use the sidebar to navigate sections.**
+This dashboard will:
+- ⏱ Run a background scheduler after clicking the pipeline button
+- 📥 Fetch news data every 2 minutes
+- 🧠 Preprocess and apply topic modeling after the first 2 minutes
+- 🧾 Log results and update database + dashboard
 """)
 
-st.info("💡 Tip: Set a page refresh interval using the Streamlit option bar (top right) for latest batch metrics.")
-st.markdown("---")
-st.caption("📨 For feedback, feature requests, or documentation, contact your data team. Project: *News Topic Modelling Pipeline & Dashboard*.")
+# --- Manual Pipeline Trigger ---
+st.subheader("🎯 Run Pipeline Manually")
 
-# Sidebar debug info
-with st.sidebar.expander("⚙️ Debug: DB config", expanded=False):
-    st.write({
-        "host": db_host,
-        "user": db_user,
-        "database": db_database,
-        "port": db_port,
-    })
+if st.button("🚀 Run Topic Modeling Pipeline Now"):
+    if "pipeline_started" not in st.session_state or not st.session_state.pipeline_started:
+        with st.spinner("Starting background scheduler..."):
+            launch_scheduler()
+            st.session_state.pipeline_started = True
+            st.success("✅ Scheduler started! Data will be fetched and processed every 2 minutes.")
+    else:
+        st.info("ℹ️ Scheduler is already running.")
+
+# --- Display Log Outputs ---
+st.subheader("📜 Latest Logs")
+
+log_path = os.path.join("logs", "pipeline.log")
+json_path = os.path.join("logs", "pipeline_log.json")
+
+with st.expander("📄 View Last 30 Lines (Text Log)"):
+    try:
+        if os.path.exists(log_path) and os.path.getsize(log_path) > 0:
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = f.readlines()[-30:]
+                st.code("".join(lines), language="text")
+        else:
+            st.info("ℹ️ pipeline.log is empty or missing.")
+    except Exception as e:
+        st.error(f"❌ Could not load text log: {e}")
+
+with st.expander("🧾 Latest JSON Log Entry"):
+    try:
+        if os.path.exists(json_path) and os.path.getsize(json_path) > 0:
+            with open(json_path, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+                latest_valid = None
+                for line in reversed(lines):
+                    try:
+                        latest_valid = json.loads(line)
+                        break
+                    except json.JSONDecodeError:
+                        continue
+                if latest_valid:
+                    st.json(latest_valid)
+                else:
+                    st.info("⚠️ No valid JSON entries found.")
+        else:
+            st.info("ℹ️ JSON log file is empty or not found.")
+    except Exception as e:
+        st.error(f"❌ Error reading JSON log: {e}")

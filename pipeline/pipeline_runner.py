@@ -1,121 +1,98 @@
 import logging
-from database.sql_connection import create_connection_from_config
-from pipeline.preprocess import run_nlp_pipeline
-from topic_modelling_news_article.pipeline.topic_modelling import run_topic_model
-from database.sql_exporter import SQLExporter
-
-# Import YAML for config support
+import sys
 import yaml
 import os
+from utils.file_utils import get_last_batch_id, save_last_batch_id
 
-# Import the pruning utility
+
+# --- Ensure Root Directory is in sys.path ---
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+PIPELINE_DIR = os.path.dirname(__file__)  # Directory containing this script
+
+if PROJECT_ROOT not in sys.path:
+    sys.path.append(PROJECT_ROOT)
+
+# --- Local Imports ---
+from database.sql_connection import create_connection_from_config
+from pipeline.preprocess import run_nlp_pipeline
+from pipeline.topic_modelling import run_topic_model
+from database.sql_exporter import SQLExporter
 from pipeline.maintenance import prune_to_latest_n_batches
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+# --- Logging Setup ---
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+logger = logging.getLogger("pipeline_runner")
 
-def load_pipeline_params(config_path="config/params.yaml"):
-    with open(config_path) as f:
-        params = yaml.safe_load(f)
-    return params
+# --- Config Loader ---
+def load_pipeline_params(config_path=os.path.join(PROJECT_ROOT, "config", "params.yaml")):
+    try:
+        with open(config_path, "r") as f:
+            return yaml.safe_load(f)
+    except Exception as e:
+        logger.warning(f"⚠️ Config file issue: {e}. Using defaults.")
+        return {}
 
-def run_topic_pipeline(batch_id=None):
-    """
-    Runs the full topic modeling pipeline for a given batch:
-        1. NLP preprocessing
-        2. Topic modeling
-        3. Export results to database
-        4. Prune raw/preprocessed tables to rolling window
-    """
+# --- Pipeline Runner ---
+def run_topic_pipeline(batch_id):
+    logger.info(f"🚀 Starting topic modeling pipeline for batch: {batch_id}")
+
     params = load_pipeline_params()
     n_batches_to_keep = params.get("n_batches_to_keep", 72)
     prune_after_each_batch = params.get("prune_after_each_batch", True)
 
-    logger.info(f"🚀 Starting topic modeling pipeline for batch {batch_id or '[ALL]'}")
-
-    # Step 1: NLP Preprocessing
     try:
-        preprocessing_success = run_nlp_pipeline(batch_id=batch_id)
-        if not preprocessing_success:
-            logger.error("❌ NLP preprocessing failed or returned no output.")
-            return
-        logger.info("✅ NLP preprocessing complete.")
-    except Exception as e:
-        logger.exception("❌ Exception during NLP preprocessing.")
-        return
+        logger.info("🧼 NLP Preprocessing...")
+        if not run_nlp_pipeline(batch_id=batch_id):
+            logger.warning("⚠️ NLP preprocessing failed or no articles.")
+            return {"status": "skipped", "reason": "No articles"}
 
-    # Step 2: Topic Modeling
-    try:
         logger.info("🧠 Running topic modeling...")
         output = run_topic_model(batch_id=batch_id)
         if not output or not isinstance(output, dict):
-            logger.error("❌ Topic modeling returned no output. Skipping export.")
-            return
-    except Exception as e:
-        logger.exception("❌ Exception during topic modeling.")
-        return
+            logger.error("❌ Invalid topic modeling output.")
+            return {"status": "failed", "reason": "Invalid topic model output"}
 
-    # Check required fields from topic modeling
-    docs               = output.get("docs")
-    topics             = output.get("topics")
-    probs              = output.get("probs")
-    topic_dict         = output.get("topic_dict")
-    preprocessed_ids   = output.get("preprocessed_ids")
-    article_ids        = output.get("article_ids")
-    topic_distributions = output.get("topic_distributions", [])
-    topic_keywords_list = output.get("topic_keywords_list", [])
-    durations          = output.get("durations", {})
-
-    if not all([docs, topics, probs, topic_dict, preprocessed_ids, article_ids]):
-        logger.error("❌ Incomplete output from topic modeling step. Aborting export.")
-        return
-
-    # Step 3: Export to Database
-    try:
-        conn = create_connection_from_config()
-        exporter = SQLExporter(conn)
-
-        inserted_topics = exporter.export_topics(topic_dict)
-        inserted_results = exporter.export_topic_results(
-            article_ids=article_ids,
-            preprocessed_ids=preprocessed_ids,
-            topics=topics,
-            probs=probs,
+        logger.info("💾 Exporting results to DB...")
+        exporter = SQLExporter(create_connection_from_config())
+        exporter.export_topics(output["topic_dict"])
+        exporter.export_topic_results(
+            article_ids=output["article_ids"],
+            preprocessed_ids=output["preprocessed_ids"],
+            topics=output["topics"],
+            probs=output["probs"],
             batch_id=batch_id,
-            topic_distributions=topic_distributions,
-            topic_keywords_list=topic_keywords_list,
+            topic_distributions=output.get("topic_distributions", []),
+            topic_keywords_list=output.get("topic_keywords_list", []),
             model_version=params.get("model_version", "1.0"),
-            durations=durations
+            durations=output.get("durations", {})
         )
-        logger.info(f"✅ Exported {inserted_topics} topics, {inserted_results} topic results to DB for batch {batch_id}.")
+
+        if prune_after_each_batch:
+            logger.info("🧹 Pruning old batches...")
+            for table in ["raw_articles", "preprocessed_articles"]:
+                prune_to_latest_n_batches(table, n_batches_to_keep, "batch_id", table.split("_")[0] + "_timestamp")
+
+        logger.info(f"🏁 Pipeline complete for batch {batch_id}")
+        return {"status": "success", "topics": len(output["topics"])}
+
     except Exception as e:
-        logger.exception("❌ Exception during export to database.")
-        return
-
-    # Step 4: Prune raw and preprocessed tables to last N batches (rolling window)
-    if prune_after_each_batch:
-        try:
-            prune_to_latest_n_batches(
-                table_name="raw_articles",
-                n_batches_to_keep=n_batches_to_keep,
-                batch_id_column="batch_id",
-                timestamp_column="ingestion_timestamp"
-            )
-            prune_to_latest_n_batches(
-                table_name="preprocessed_articles",
-                n_batches_to_keep=n_batches_to_keep,
-                batch_id_column="batch_id",
-                timestamp_column="preprocessing_timestamp"
-            )
-            logger.info(f"🧹 Pruned to latest {n_batches_to_keep} batches in raw and preprocessed tables.")
-        except Exception as e:
-            logger.exception("❌ Exception during table pruning.")
-
-    logger.info(f"🏁 Topic modeling pipeline complete for batch {batch_id}.")
+        logger.exception("🔥 Pipeline failed")
+        return {"status": "failed", "error": str(e)}
+# pipeline_runner.py
 
 
+# def get_last_batch_id(batch_file_path="last_processed_batchid.txt"):
+#     """Reads the last processed batch ID from file."""
+#     if os.path.exists(batch_file_path):
+#         with open(batch_file_path, "r", encoding="utf-8") as f:
+#             return f.read().strip()
+#     return None
+
+# --- Entrypoint ---
 if __name__ == '__main__':
-    # Optionally support CLI: pass a --batch_id argument (for local manual run)
-    import sys
-    batch_id = sys.argv[1] if len(sys.argv) > 1 else None
-    run_topic_pipeline(batch_id)
+    if len(sys.argv) < 2:
+        logger.error("❌ No batch ID provided. Usage: python pipeline_runner.py <batch_id>")
+        sys.exit(1)
+
+    bid = sys.argv[1]
+    run_topic_pipeline(bid)

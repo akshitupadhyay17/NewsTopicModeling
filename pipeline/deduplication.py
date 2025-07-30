@@ -1,87 +1,125 @@
 """
 Deduplication utilities for news article ingestion.
-Deduplication is performed within a rolling window of the latest N batches for efficiency.
+Performs rolling deduplication against latest N batches stored in DB.
 """
+import sys
+import os
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import hashlib
 import pandas as pd
-from typing import List
+from typing import List, Set
 from database.sql_connection import create_connection_from_config
+from log_config import setup_logger
 
-def compute_article_hash(row: pd.Series, fields: List[str] = ["title", "content"]) -> str:
-    """Create a stable hash from selected fields (e.g., title+content)."""
-    concat_data = ''.join(str(row[field]) for field in fields if pd.notnull(row[field]))
-    return hashlib.md5(concat_data.encode("utf-8")).hexdigest()
+logger = setup_logger(__name__)
 
-def mark_duplicates(df: pd.DataFrame, hash_column="article_hash", hash_fields: List[str] = None) -> pd.DataFrame:
+# Fields to consider for deduplication (can be extended)
+DEFAULT_HASH_FIELDS = ["title", "content"]
+
+def compute_article_hash(row: pd.Series, fields: List[str] = DEFAULT_HASH_FIELDS) -> str:
     """
-    Adds a hash column (if missing), and a 'is_duplicate' column (True/False) based on the hash.
-    - hash_fields: which columns to use (default: ['title', 'content'])
+    Create a stable MD5 hash based on specified fields (e.g., title + content).
+    Handles null fields safely.
     """
-    if hash_fields is None:
-        hash_fields = ["title", "content"]
-    if hash_column not in df.columns:
-        df[hash_column] = df.apply(lambda row: compute_article_hash(row, hash_fields), axis=1)
-    df["is_duplicate"] = df.duplicated(subset=[hash_column], keep="first")
+    try:
+        concat_data = ''.join(str(row[field]) for field in fields if pd.notnull(row[field]))
+        return hashlib.md5(concat_data.encode("utf-8")).hexdigest()
+    except Exception as e:
+        logger.error(f"Error computing hash for row: {e}")
+        return ""
+
+def add_article_hash_column(df: pd.DataFrame, hash_fields: List[str] = DEFAULT_HASH_FIELDS) -> pd.DataFrame:
+    """Adds 'article_hash' column to a DataFrame if not present."""
+    if "article_hash" not in df.columns:
+        logger.debug("🔑 Computing article_hash for DataFrame")
+        df["article_hash"] = df.apply(lambda row: compute_article_hash(row, hash_fields), axis=1)
     return df
 
-def filter_unique_articles(df: pd.DataFrame, hash_column="article_hash", hash_fields: List[str] = None) -> pd.DataFrame:
+def mark_duplicates(df: pd.DataFrame, hash_fields: List[str] = DEFAULT_HASH_FIELDS) -> pd.DataFrame:
     """
-    Return only unique articles (dropping duplicates, keeping first occurrence) within the DataFrame.
+    Mark duplicates using article_hash. Keeps first occurrence.
+    Adds `article_hash` and `is_duplicate` columns.
     """
-    if hash_fields is None:
-        hash_fields = ["title", "content"]
-    if hash_column not in df.columns:
-        df[hash_column] = df.apply(lambda row: compute_article_hash(row, hash_fields), axis=1)
-    return df.drop_duplicates(subset=[hash_column], keep="first").reset_index(drop=True)
+    df = add_article_hash_column(df, hash_fields)
+    df["is_duplicate"] = df.duplicated(subset=["article_hash"], keep="first")
+    logger.info(f"🟠 Marked {df['is_duplicate'].sum()} duplicates out of {len(df)} articles in batch")
+    return df
 
-def get_recent_article_hashes(n_batches: int = 72, table: str = "raw_articles") -> set:
+def filter_unique_articles(df: pd.DataFrame, hash_fields: List[str] = DEFAULT_HASH_FIELDS) -> pd.DataFrame:
     """
-    Get article_hashes in the latest N batches from the DB for windowed deduplication.
+    Returns only unique rows based on article_hash (in-memory deduplication).
+    """
+    df = add_article_hash_column(df, hash_fields)
+    unique_df = df.drop_duplicates(subset=["article_hash"], keep="first").reset_index(drop=True)
+    logger.info(f"🟢 Filtered down to {len(unique_df)} unique articles from {len(df)}")
+    return unique_df
+
+def get_recent_article_hashes(n_batches: int = 72, table: str = "raw_articles") -> Set[str]:
+    """
+    Fetch all article_hashes from the latest N batches from the DB.
     """
     conn = create_connection_from_config()
     with conn.get_connection() as db_conn:
-        # Find latest N batch_ids (by timestamp/order)
+        logger.info(f"🗂️ Fetching article hashes from last {n_batches} batches...")
         recent_batches = pd.read_sql(
-            f"SELECT DISTINCT batch_id, MAX(ingestion_timestamp) as ts FROM {table} "
-            f"GROUP BY batch_id ORDER BY ts DESC LIMIT {n_batches}",
-            db_conn,
+            f"""
+            SELECT DISTINCT batch_id 
+            FROM (
+                SELECT batch_id, MAX(ingestion_timestamp) as ts 
+                FROM {table}
+                GROUP BY batch_id 
+                ORDER BY ts DESC 
+                LIMIT {n_batches}
+            ) recent
+            """,
+            db_conn
         )["batch_id"].tolist()
+
         if not recent_batches:
+            logger.warning("⚠️ No recent batches found.")
             return set()
-        batch_list = "','".join(str(b) for b in recent_batches)
-        # Collect all hashes in these batches
-        hashes = pd.read_sql(
-            f"SELECT article_hash FROM {table} WHERE batch_id IN ('{batch_list}')",
-            db_conn,
-        )["article_hash"].tolist()
-        return set(hashes)
 
-def deduplicate_against_recent_batches(articles_df: pd.DataFrame, n_batches: int = 72, table: str = "raw_articles", hash_fields: List[str] = None) -> pd.DataFrame:
-    """
-    Deduplicate articles_df against all article_hashes observed in the latest N batches in DB.
-    """
-    if hash_fields is None:
-        hash_fields = ["title", "content"]
-    # Compute hash for incoming articles if missing
-    if "article_hash" not in articles_df.columns:
-        articles_df["article_hash"] = articles_df.apply(lambda row: compute_article_hash(row, hash_fields), axis=1)
-    # Get hashes from DB
-    previous_hashes = get_recent_article_hashes(n_batches=n_batches, table=table)
-    deduped_df = articles_df[~articles_df["article_hash"].isin(previous_hashes)].copy()
-    return deduped_df.reset_index(drop=True)
+        batch_placeholders = ",".join(f"'{b}'" for b in recent_batches)
+        hashes_df = pd.read_sql(
+            f"SELECT article_hash FROM {table} WHERE batch_id IN ({batch_placeholders})",
+            db_conn
+        )
 
-# Example usage
+        hash_set = set(hashes_df["article_hash"].dropna().unique())
+        logger.info(f"🧠 Loaded {len(hash_set)} recent article hashes from DB.")
+        return hash_set
+
+def deduplicate_against_recent_batches(
+    articles_df: pd.DataFrame,
+    n_batches: int = 72,
+    table: str = "raw_articles",
+    hash_fields: List[str] = DEFAULT_HASH_FIELDS
+) -> pd.DataFrame:
+    """
+    Deduplicate incoming articles_df against article_hashes seen in latest N batches in DB.
+    Keeps only new, unseen articles.
+    """
+    if articles_df.empty:
+        logger.warning("🚫 No articles provided for deduplication.")
+        return articles_df
+
+    logger.info("🚿 Starting cross-batch deduplication...")
+    articles_df = add_article_hash_column(articles_df, hash_fields)
+    existing_hashes = get_recent_article_hashes(n_batches=n_batches, table=table)
+
+    before = len(articles_df)
+    filtered_df = articles_df[~articles_df["article_hash"].isin(existing_hashes)].copy()
+    after = len(filtered_df)
+
+    logger.info(f"✅ Removed {before - after} duplicates from incoming data ({after} remain).")
+    return filtered_df.reset_index(drop=True)
+
+# Test
 if __name__ == "__main__":
-    sample = pd.DataFrame({
-        "title": ["Article 1", "Article 2", "Article 1", "Article 3"],
-        "content": [
-            "This is the first article.",
-            "Second news story goes here.",
-            "This is the first article.",  # duplicate
-            "Another unique article."
-        ]
+    test_df = pd.DataFrame({
+        "title": ["A", "B", "A", "C"],
+        "content": ["x", "y", "x", "z"]
     })
-    deduped = filter_unique_articles(sample)
-    print("In-memory dedup:\n", deduped)
-    # For real workflow: deduplicate_against_recent_batches(sample, n_batches=72)
+    deduped = filter_unique_articles(test_df)
+    print("Result:\n", deduped)

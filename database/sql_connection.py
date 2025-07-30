@@ -1,12 +1,17 @@
 import os
+import sys
+import json
+import logging
+import pandas as pd
+from datetime import datetime
 from pathlib import Path
 from contextlib import contextmanager
-import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import QueuePool
-import logging
-from datetime import datetime
+
+# Add project root to sys.path
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 # ------------------------ STREAMLIT MODE DETECTION ------------------------
 try:
@@ -17,8 +22,12 @@ except ImportError:
     STREAMLIT_MODE = False
 
 # ------------------------ LOGGING SETUP ------------------------
-logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-logger = logging.getLogger(__name__)
+try:
+    from log_config import setup_logger
+    logger = setup_logger(__name__)
+except Exception:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+    logger = logging.getLogger("fallback_logger")
 
 # ------------------------ SQL CONNECTION MANAGER ------------------------
 class SQLConnectionManager:
@@ -32,7 +41,7 @@ class SQLConnectionManager:
         self.port = self._safe_int(port)
 
         self.connection_string = self._build_connection_string()
-        logger.info(f"Using DB connection string: {self.connection_string[:50]}...")
+        logger.info("🔐 Using database connection string [REDACTED FOR SECURITY]")
 
         self.engine = create_engine(
             self.connection_string,
@@ -75,11 +84,11 @@ class SQLConnectionManager:
             conn = self.engine.connect()
             yield conn
         except Exception as e:
-            if conn: conn.rollback()
             logger.error(f"❌ Connection error: {e}")
             raise
         finally:
-            if conn: conn.close()
+            if conn:
+                conn.close()
 
     @contextmanager
     def get_session(self):
@@ -126,6 +135,11 @@ class SQLConnectionManager:
             health["error"] = str(e)
         return health
 
+    def dispose(self):
+        self.engine.dispose()
+        logger.info("🧹 SQL engine disposed.")
+
+
 # ------------------------ CONFIG LOADER ------------------------
 def create_connection_from_config(env_path=None, config_path="config/database.json") -> SQLConnectionManager:
     logger.info("🛠️ Trying to load DB config...")
@@ -134,11 +148,6 @@ def create_connection_from_config(env_path=None, config_path="config/database.js
     if STREAMLIT_MODE and st and hasattr(st, "secrets") and "database" in st.secrets:
         creds = st.secrets["database"]
         logger.info("📦 Loaded DB config from Streamlit secrets")
-
-        print("DEBUG - STREAMLIT_MODE:", STREAMLIT_MODE)
-        print("DEBUG - st.secrets keys:", list(st.secrets.keys()))
-        print("DEBUG - DB keys:", list(creds.keys()))
-
         return SQLConnectionManager(
             server=creds.get("host", "localhost"),
             database=creds.get("database", "topicmodelingdb"),
@@ -149,13 +158,16 @@ def create_connection_from_config(env_path=None, config_path="config/database.js
 
     # 2. JSON config file
     if os.path.exists(config_path):
-        import json
-        logger.info(f"📁 Loading DB config from JSON file: {config_path}")
-        with open(config_path, "r") as f:
-            config = json.load(f)
-        return SQLConnectionManager(**config)
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                config = json.load(f)
+            logger.info(f"📁 Loaded DB config from JSON: {config_path}")
+            return SQLConnectionManager(**config)
+        except UnicodeDecodeError as ue:
+            logger.error(f"❌ Unicode error while reading {config_path}: {ue}")
+            raise
 
-    # 3. Environment or .env file
+    # 3. Environment variables or .env
     dotenv_path = env_path or Path(__file__).resolve().parent.parent / "config" / ".env"
     try:
         from dotenv import load_dotenv
@@ -163,7 +175,7 @@ def create_connection_from_config(env_path=None, config_path="config/database.js
             load_dotenv(dotenv_path=dotenv_path)
             logger.info(f"📄 Loaded .env variables from {dotenv_path}")
     except ImportError:
-        logger.warning("⚠️ python-dotenv not installed; skipping .env load")
+        logger.warning("⚠️ python-dotenv not installed; skipping .env loading")
 
     server = os.getenv("MYSQL_HOST", "localhost")
     database = os.getenv("MYSQL_DATABASE", "topicmodelingdb")
@@ -171,10 +183,10 @@ def create_connection_from_config(env_path=None, config_path="config/database.js
     password = os.getenv("MYSQL_PASSWORD")
     port = os.getenv("MYSQL_PORT", "3306")
 
-    logger.info("🌐 Loaded DB config from environment variables")
+    logger.info("🌐 Loaded DB config from environment")
 
     if not username or not password:
-        raise ValueError("❌ DB credentials not found in env vars or secrets.")
+        raise ValueError("❌ DB credentials not found in env or secrets")
 
     return SQLConnectionManager(
         server=server,
@@ -184,13 +196,16 @@ def create_connection_from_config(env_path=None, config_path="config/database.js
         port=int(port),
     )
 
-# ------------------------ RUN FOR DEBUG ------------------------
+
+# ------------------------ DEBUG STANDALONE RUN ------------------------
 if __name__ == "__main__":
-    print("🟢 sql_connection.py is running\n")
+    logger.info("🟢 sql_connection.py is running standalone for test")
     try:
         sql_mgr = create_connection_from_config()
         health = sql_mgr.health_check()
-        print("Connection Health:", health)
+        logger.info(f"✅ DB Health Check: {health}")
         print("✅ SQLConnectionManager is working.")
+        sql_mgr.dispose()
     except Exception as e:
-        print(f"❌ Could not connect to database: {e}")
+        logger.exception("❌ Could not connect to database during standalone run")
+        print(f"❌ Error occurred:\n{e}")
