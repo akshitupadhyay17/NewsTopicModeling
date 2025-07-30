@@ -2,13 +2,9 @@
 Deduplication utilities for news article ingestion.
 Performs rolling deduplication against latest N batches stored in DB.
 """
-<<<<<<< HEAD
+
 import sys
 import os
-=======
-import os
-import sys
->>>>>>> 4a34ab0bc8cc6629d17d0b210d886db3e672a4a3
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import hashlib
@@ -17,15 +13,7 @@ from typing import List, Set
 from database.sql_connection import create_connection_from_config
 from log_config import setup_logger
 
-<<<<<<< HEAD
 logger = setup_logger(__name__)
-=======
-
-def compute_article_hash(row: pd.Series, fields: List[str] = ["title", "content"]) -> str:
-    """Create a stable hash from selected fields (e.g., title+content)."""
-    concat_data = ''.join(str(row[field]) for field in fields if pd.notnull(row[field]))
-    return hashlib.md5(concat_data.encode("utf-8")).hexdigest()
->>>>>>> 4a34ab0bc8cc6629d17d0b210d886db3e672a4a3
 
 # Fields to consider for deduplication (can be extended)
 DEFAULT_HASH_FIELDS = ["title", "content"]

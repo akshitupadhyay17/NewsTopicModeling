@@ -1,24 +1,17 @@
-<<<<<<< HEAD
 import os
 import sys
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-=======
->>>>>>> 4a34ab0bc8cc6629d17d0b210d886db3e672a4a3
 import json
 import time
 import logging
 import numpy as np
 import pandas as pd
 from typing import Dict, List, Any, Optional
-import sys
-import os
+
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from database.sql_connection import create_connection_from_config
 from pipeline.preprocess import AdvancedTextPreprocessor
 import pickle
-
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -41,10 +34,7 @@ class LDATopicModelService:
         self._load_model_bundle()
 
     def _load_model_bundle(self):
-        """
-        Loads a saved model bundle (model, vectorizer, optional topics and metadata)
-        from the specified pickle file.
-        """
+        """Loads a saved model bundle (model, vectorizer, optional topics and metadata)."""
         if not os.path.exists(self.model_path):
             logger.error(f"❌ Model file not found: {self.model_path}")
             return
@@ -161,9 +151,7 @@ class LDATopicModelService:
             return {"success": False, "error": str(e)}
 
     def _get_topic_keywords(self, topic_id: int, top_n: int = 10) -> List[str]:
-        """
-        Return top-N keywords for a given topic ID.
-        """
+        """Return top-N keywords for a given topic ID."""
         try:
             feature_names = self.vectorizer.get_feature_names_out()
             topic_weights = self.model.components_[topic_id]
@@ -174,16 +162,9 @@ class LDATopicModelService:
             return []
 
 def run_topic_model(batch_id: Optional[str] = None):
-    """
-    Entry point for pipeline usage.
-    """
+    """Entry point for pipeline usage."""
     service = LDATopicModelService()
     return service.classify_articles(batch_id=batch_id)
-    if isinstance(result, dict) and result.get("success") and result.get("count", 0) > 0:
-        logger.info(f"🧠 Topic modeling completed for batch={batch_id}.")
-        return True
-    else:
-        logger.warning(f"⚠️ Topic modeling did not classify any new articles for batch={batch_id}.")
-        return False
+
 if __name__ == "__main__":
     run_topic_model()
