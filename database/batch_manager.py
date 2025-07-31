@@ -14,7 +14,7 @@ from log_config import setup_logger
 logger = logging.getLogger(__name__)
 
 def insert_initial_batch_metric(batch_id: str, batch_start: datetime.datetime) -> bool:
-    """Insert initial batch metric with proper error handling"""
+    """Insert initial batch metric with UPSERT logic"""
     conn_manager: SQLConnectionManager = create_connection_from_config()
     if conn_manager is None:
         logger.error("❌ Failed to create DB connection manager for batch_metrics.")
@@ -22,6 +22,7 @@ def insert_initial_batch_metric(batch_id: str, batch_start: datetime.datetime) -
     
     try:
         with conn_manager.get_connection() as connection:
+            # Use INSERT ... ON DUPLICATE KEY UPDATE
             sql = text("""
                 INSERT INTO batch_metrics (
                     batch_id, batch_start, batch_end,
@@ -32,17 +33,18 @@ def insert_initial_batch_metric(batch_id: str, batch_start: datetime.datetime) -
                     :batch_id, :batch_start, NULL,
                     0, 0, 0.0, NULL, NULL
                 )
+                ON DUPLICATE KEY UPDATE
+                    batch_start = VALUES(batch_start)
             """)
             connection.execute(sql, {
                 "batch_id": batch_id,
                 "batch_start": batch_start
             })
             connection.commit()
-        logger.info(f"✅ Inserted initial batch metric for batch_id: {batch_id}")
+        logger.info(f"✅ Inserted/Updated batch metric for batch_id: {batch_id}")
         return True
     except Exception as e:
-        logger.error(f"❌ Error inserting batch metric for batch_id {batch_id}: {e}")
-        logger.debug(traceback.format_exc())
+        logger.error(f"❌ Error with batch metric for batch_id {batch_id}: {e}")
         return False
 
 def update_batch_metric(batch_id: str, updates: Dict[str, Any]) -> bool:

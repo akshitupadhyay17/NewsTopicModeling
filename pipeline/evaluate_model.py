@@ -126,30 +126,24 @@ def analyze_topic_coherence(df: pd.DataFrame) -> Dict[str, Any]:
         for topic_id in df["topic_id"].unique():
             topic_articles = df[df["topic_id"] == topic_id]
             
-            # Basic coherence metrics
-            avg_confidence = float(topic_articles["confidence"].mean())
+            # Basic metrics
+            avg_confidence = topic_articles["confidence"].mean()
             article_count = len(topic_articles)
             
-            # Keyword consistency (if available)
-            keywords_consistency = 1.0  # Default
-            if "topic_keywords" in topic_articles.columns:
-                try:
-                    keywords_list = []
-                    for keywords_json in topic_articles["topic_keywords"].dropna():
-                        if keywords_json:
-                            keywords = json.loads(keywords_json)
-                            keywords_list.extend(keywords)
-                    
-                    # Calculate keyword diversity
-                    unique_keywords = len(set(keywords_list))
-                    total_keywords = len(keywords_list)
-                    keywords_consistency = unique_keywords / max(total_keywords, 1)
-                    
-                except (json.JSONDecodeError, TypeError):
-                    pass
+            # Keywords consistency (simplified for Gensim)
+            keywords_list = topic_articles["keywords"].tolist()
+            if keywords_list:
+                # Simple keyword overlap measure
+                all_keywords = set()
+                for kw_str in keywords_list:
+                    if isinstance(kw_str, str):
+                        all_keywords.update(kw_str.split(", "))
+                keywords_consistency = min(1.0, len(all_keywords) / max(1, article_count * 3))
+            else:
+                keywords_consistency = 0.0
             
             coherence_scores[int(topic_id)] = {
-                "avg_confidence": avg_confidence,
+                "avg_confidence": float(avg_confidence),
                 "article_count": article_count,
                 "keywords_consistency": keywords_consistency,
                 "coherence_score": (avg_confidence + keywords_consistency) / 2

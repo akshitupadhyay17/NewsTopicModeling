@@ -9,7 +9,7 @@ import re
 import io
 from datetime import datetime, timezone, timedelta
 from threading import Thread
-from typing import List, Tuple
+from typing import List, Tuple, Optional
 from pipeline.deduplication import deduplicate_against_recent_batches
 
 # --- Fix stdout for emoji compatibility ---
@@ -48,27 +48,125 @@ class TimestampBasedNewsIngestion:
         self.url = "https://newsapi.org/v2/everything"
         self.default_query = "technology"
 
-    # --- Add missing method for scheduler compatibility ---
-    def fetch_and_store_latest_news(self, since_timestamp: str = None) -> str:
-        """
-        Fetch and store latest news. Returns batch_id if successful, None otherwise.
-        This method is called by the scheduler.
-        """
+    def fetch_and_store_latest_news(self, since_timestamp: str = None) -> Optional[str]:
+        """Fetch and store latest news articles using timestamp"""
         try:
-            if since_timestamp:
-                # Update internal timestamp if provided
-                self._update_last_timestamp(since_timestamp)
+            logger.info(f"📡 Fetching news since: {since_timestamp}")
             
-            articles, batch_id = self.fetch_latest_articles()
-            if articles:
-                count = self.store_raw_articles(articles)
-                if count > 0:
-                    logger.info(f"✅ Scheduler: Stored {count} articles in batch {batch_id}")
-                    return batch_id
-            return None
+            # Fetch articles from API
+            articles = self._fetch_articles_from_api(since_timestamp)
+            
+            if not articles:
+                logger.info("📭 No new articles found")
+                return None
+            
+            # Generate batch ID
+            batch_id = self._generate_batch_id()
+            
+            # Store articles with batch ID
+            stored_count = self._store_articles_batch(articles, batch_id)
+            
+            if stored_count > 0:
+                logger.info(f"✅ Stored {stored_count} articles in batch {batch_id}")
+                return batch_id
+            else:
+                logger.warning("⚠️ No articles were stored")
+                return None
+                
         except Exception as e:
-            logger.exception(f"❌ Scheduler fetch failed: {e}")
+            logger.exception(f"❌ Error fetching news: {e}")
             return None
+
+    def _fetch_articles_from_api(self, since_timestamp: str = None) -> List[dict]:
+        """Fetch articles from NewsAPI with timestamp filtering"""
+        params = {
+            "q": "development in india",
+            "language": "en",
+            "sortBy": "publishedAt",
+            "apiKey": self.api_key,
+            "pageSize": 100,
+        }
+        
+        # Only add 'from' parameter if timestamp is provided and not too recent
+        if since_timestamp:
+            try:
+                # Parse timestamp and check if it's not too recent (NewsAPI limitation)
+                ts_dt = datetime.fromisoformat(since_timestamp.replace('Z', '+00:00'))
+                now = datetime.now(timezone.utc)
+                
+                # NewsAPI doesn't allow timestamps less than 1 hour ago for free tier
+                if (now - ts_dt).total_seconds() > 3600:  # 1 hour
+                    params["from"] = since_timestamp
+                    logger.info(f"📅 Using API timestamp filter: {since_timestamp}")
+                else:
+                    logger.info("⏰ Timestamp too recent for NewsAPI, fetching latest articles")
+            except Exception as e:
+                logger.warning(f"⚠️ Invalid timestamp format: {e}")
+        
+        try:
+            logger.info(f"🌐 Making API request to: {self.url}")
+            logger.info(f"📋 Parameters: {dict(params, apiKey=f'{self.api_key[:8]}***')}")
+            
+            response = requests.get(self.url, params=params, timeout=30)
+            response.raise_for_status()
+            
+            data = response.json()
+            
+            if data.get("status") != "ok":
+                logger.error(f"❌ API returned error: {data.get('message', 'Unknown error')}")
+                return []
+            
+            articles = data.get("articles", [])
+            logger.info(f"📰 Fetched {len(articles)} articles from API")
+            
+            # For first run or recent timestamps, return all articles
+            if not since_timestamp or (datetime.now(timezone.utc) - datetime.fromisoformat(since_timestamp.replace('Z', '+00:00'))).total_seconds() < 7200:  # 2 hours
+                logger.info(f"🆕 First run or recent timestamp - returning all {len(articles)} articles")
+                return articles
+            
+            # Filter articles by timestamp for subsequent runs
+            if since_timestamp and articles:
+                filtered_articles = []
+                since_dt = datetime.fromisoformat(since_timestamp.replace('Z', '+00:00'))
+                
+                for article in articles:
+                    try:
+                        pub_date = datetime.fromisoformat(article.get("publishedAt", "").replace('Z', '+00:00'))
+                        if pub_date > since_dt:
+                            filtered_articles.append(article)
+                    except:
+                        # Include article if date parsing fails
+                        filtered_articles.append(article)
+                
+                logger.info(f"🔍 Filtered to {len(filtered_articles)} new articles")
+                return filtered_articles
+            
+            return articles
+            
+        except requests.exceptions.RequestException as e:
+            logger.error(f"❌ API request failed: {e}")
+            return []
+        except Exception as e:
+            logger.error(f"❌ API fetch failed: {e}")
+            return []
+
+    def _generate_batch_id(self) -> str:
+        """Generate unique batch ID"""
+        return f"batch_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
+
+    def _store_articles_batch(self, articles: List[dict], batch_id: str) -> int:
+        """Store articles in database with batch ID"""
+        if not articles:
+            return 0
+        
+        # Add batch_id and article_id to each article
+        for article in articles:
+            article["batch_id"] = batch_id
+            article["article_id"] = hashlib.md5(
+                (article.get("title", "") + article.get("url", "")).encode()
+            ).hexdigest()
+        
+        return self.store_raw_articles(articles)
 
     # --- Timestamp / Batch ID Management ---
     def _read_json_file(self, file_path: str, default: dict) -> dict:
@@ -86,7 +184,7 @@ class TimestampBasedNewsIngestion:
 
     def _get_last_timestamp(self) -> str:
         data = self._read_json_file(TIMESTAMP_FILE, {})
-        return data.get("last_fetched_time") or (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+        return data.get("last_fetched_time") or (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
 
     def _update_last_timestamp(self, timestamp_str: str):
         self._write_json_file(TIMESTAMP_FILE, {"last_fetched_time": timestamp_str})
@@ -101,76 +199,65 @@ class TimestampBasedNewsIngestion:
         with open(BATCH_TRACK_FILE, "w") as f:
             f.write(batch_id)
 
-    # --- Fetch News ---
     def fetch_latest_articles(self) -> Tuple[List[dict], str]:
-     from_time = self._get_last_timestamp()
-     batch_id = f"batch_{datetime.utcnow().strftime('%Y%m%dT%H%M')}"
-     logger.info(f"Fetching news since {from_time}...")
-    
-     params = {
-         "q": "python OR technology OR AI OR software",  # Broader query
-         "language": "en",
-         "sortBy": "publishedAt",
-         "apiKey": self.api_key,
-         "pageSize": 100,
-     }
-     # Remove the 'from' parameter that's causing issues
-     # "from": from_time,
-    
-     try:
-         response = requests.get(self.url, params=params)
-         response.raise_for_status()
-         articles = response.json().get("articles", [])
-     except Exception as e:
-         logger.error(f"Failed to fetch news: {e}")
-         return [], batch_id
-    
-     if not articles:
-         logger.info("No new articles fetched.")
-         return [], batch_id
-    
-     # Filter articles by timestamp manually if needed
-     if articles:
-         latest_time = max(a["publishedAt"] for a in articles)
-         self._update_last_timestamp(latest_time)
-         self._set_last_processed_batch_id(batch_id)
-    
-         for art in articles:
-             art["batch_id"] = batch_id
-    
-     logger.info(f"Fetched {len(articles)} articles.")
-     return articles, batch_id
+        """Legacy method for backward compatibility"""
+        from_time = self._get_last_timestamp()
+        batch_id = self._generate_batch_id()
+        logger.info(f"Fetching news since {from_time}...")
+        
+        articles = self._fetch_articles_from_api(from_time)
+        
+        if not articles:
+            logger.info("No new articles fetched.")
+            return [], batch_id
+        
+        # Update timestamps and add batch_id
+        if articles:
+            latest_time = max(a["publishedAt"] for a in articles if a.get("publishedAt"))
+            self._update_last_timestamp(latest_time)
+            self._set_last_processed_batch_id(batch_id)
+            
+            for art in articles:
+                art["batch_id"] = batch_id
+        
+        logger.info(f"Fetched {len(articles)} articles.")
+        return articles, batch_id
 
     # --- Store Articles to DB ---
     def store_raw_articles(self, articles: List[dict]) -> int:
         if not articles:
-            logger.info("⚠️ No article to store")
+            logger.info("⚠️ No articles to store")
             return 0
 
         records = []
         for article in articles:
+            # Clean text content
             content = remove_emojis(article.get("content") or "")
             title = remove_emojis(article.get("title") or "")
             description = remove_emojis(article.get("description") or "")
-            article_id = str(abs(hash(article.get("url"))))
+            
+            # Generate article ID from URL hash
+            article_id = hashlib.md5(article.get("url", "").encode()).hexdigest()
+            
+            # Generate content hash for deduplication
             content_hash = hashlib.sha256(content.encode()).hexdigest()
 
             records.append({
                 "article_id": article_id,
-                "batch_id": article["batch_id"],
+                "batch_id": article.get("batch_id"),
                 "title": title,
                 "url": article.get("url"),
-                "creator": json.dumps(article.get("creator", [])),
-                "keywords": json.dumps(article.get("keywords", [])),
+                "creator": json.dumps(article.get("author", [])) if article.get("author") else "[]",
+                "keywords": json.dumps([]),  # NewsAPI doesn't provide keywords
                 "description": description,
                 "content": content,
                 "pubDate": article.get("publishedAt"),
                 "pubDateTZ": "",
                 "source_id": article.get("source", {}).get("id"),
                 "source_name": article.get("source", {}).get("name"),
-                "language": article.get("language"),
-                "country": json.dumps(article.get("country", [])),
-                "category": json.dumps(article.get("category", [])),
+                "language": article.get("language", "en"),
+                "country": json.dumps([]),  # NewsAPI doesn't provide country
+                "category": json.dumps([]),  # NewsAPI doesn't provide category
                 "sentiment_positive": None,
                 "sentiment_neutral": None,
                 "sentiment_negative": None,
@@ -182,8 +269,9 @@ class TimestampBasedNewsIngestion:
         total_count = len(df)
         logger.info(f"🧹 Running deduplication on {total_count} incoming articles...")
 
-        deduplicate_df = deduplicate_against_recent_batches(df)
-        unique_count = len(deduplicate_df)
+        # Run deduplication
+        deduplicated_df = deduplicate_against_recent_batches(df)
+        unique_count = len(deduplicated_df)
         duplicate_count = total_count - unique_count
         logger.info(f"🔍 Deduplication result → Total: {total_count}, Removed: {duplicate_count}, To Insert: {unique_count}")
 
@@ -192,7 +280,7 @@ class TimestampBasedNewsIngestion:
             return 0
 
         try:
-            deduplicate_df.to_sql(
+            deduplicated_df.to_sql(
                 "raw_articles",
                 self.sql_connection_manager.engine,
                 index=False,
@@ -207,14 +295,16 @@ class TimestampBasedNewsIngestion:
 
     # --- Execution Entry Points ---
     def run_initial_bootstrap(self):
+        """Bootstrap initial data"""
         logger.info("🔧 Running initial bootstrap ingestion...")
         articles, batch_id = self.fetch_latest_articles()
         n = self.store_raw_articles(articles)
         logger.info(f"✅ Bootstrap complete: {n} articles stored in batch {batch_id}")
-        return batch_id  # Return the batch_id instead of None
+        return batch_id
 
     def run_periodic_cycle_parallel(self):
-        logger.info("🔁 Running 20-min parallel ingestion + processing cycle...")
+        """Run periodic cycle with parallel fetch and process"""
+        logger.info("🔁 Running periodic ingestion + processing cycle...")
 
         def fetcher():
             articles, batch_id = self.fetch_latest_articles()
@@ -251,4 +341,5 @@ if __name__ == "__main__":
         sys.exit(1)
 
     conn = create_connection_from_config()
-    TimestampBasedNewsIngestion(api_key, conn).run_periodic_cycle_parallel()
+    ingestor = TimestampBasedNewsIngestion(api_key, conn)
+    ingestor.run_periodic_cycle_parallel()
