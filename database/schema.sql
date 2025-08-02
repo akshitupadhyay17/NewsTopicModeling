@@ -322,3 +322,6 @@ FROM topics;
 SELECT ' Enhanced database schema created successfully' AS status;
 SELECT ' Ready for topic modeling pipeline testing' AS pipeline_status;
 SELECT ' All views and tables configured for dashboard' AS dashboard_status;
+ALTER TABLE topic_results
+ADD COLUMN keywords TEXT;
+DELETE FROM topics WHERE topic_id = 9;

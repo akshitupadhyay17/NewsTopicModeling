@@ -46,7 +46,7 @@ class TimestampBasedNewsIngestion:
         self.api_key = api_key
         self.sql_connection_manager = sql_connection_manager
         self.url = "https://newsapi.org/v2/everything"
-        self.default_query = "technology"
+        self.default_query = "current stock price news"
 
     def fetch_and_store_latest_news(self, since_timestamp: str = None) -> Optional[str]:
         """Fetch and store latest news articles using timestamp"""
@@ -80,7 +80,7 @@ class TimestampBasedNewsIngestion:
     def _fetch_articles_from_api(self, since_timestamp: str = None) -> List[dict]:
         """Fetch articles from NewsAPI with timestamp filtering"""
         params = {
-            "q": "development in india",
+            "q": self.default_query,
             "language": "en",
             "sortBy": "publishedAt",
             "apiKey": self.api_key,

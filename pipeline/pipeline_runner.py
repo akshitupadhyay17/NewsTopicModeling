@@ -94,7 +94,7 @@ def run_topic_pipeline(batch_id: str = None) -> Dict[str, Any]:
             update_params = list(update_sig.parameters.keys())
             
             # Build update arguments based on available parameters
-            update_args = {"batch_metric_id": batch_metric_id}
+            update_args = {}
             
             if "preprocessing_duration_sec" in update_params:
                 update_args["preprocessing_duration_sec"] = preprocessing_duration
@@ -110,7 +110,7 @@ def run_topic_pipeline(batch_id: str = None) -> Dict[str, Any]:
                 update_args["article_count"] = preprocessed_count
             
             # Call update function
-            update_batch_metric(**update_args)
+            update_batch_metric(batch_id, update_args)
             
             # Handle finalize function
             finalize_sig = inspect.signature(finalize_batch_metric)

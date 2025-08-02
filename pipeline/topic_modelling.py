@@ -254,7 +254,8 @@ def run_topic_model(batch_id: str = None):
                         "topic_id": classification["topic_id"],
                         "confidence": classification["confidence"],
                         "keywords": classification["keywords"],
-                        "topic_distribution": json.dumps(classification["topic_distribution"])
+                        "topic_distribution": json.dumps(classification["topic_distribution"]),
+                        "batch_id":batch_id
                     })
             
             # Batch insert results
@@ -262,10 +263,10 @@ def run_topic_model(batch_id: str = None):
                 insert_query = sql_text("""
                     INSERT INTO topic_results 
                     (preprocessed_id, article_id, topic_id, confidence, keywords, 
-                     topic_distribution, model_version, classification_timestamp)
+                     topic_distribution, batch_id,model_version, classification_timestamp)
                     VALUES 
                     (:preprocessed_id, :article_id, :topic_id, :confidence, :keywords,
-                     :topic_distribution, 'gensim_lda_v1', NOW())
+                     :topic_distribution, :batch_id,'gensim_lda_v1', NOW())
                 """)
                 
                 db_conn.execute(insert_query, results)

@@ -15,8 +15,14 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 # --- Local Imports ---
 from log_config import setup_logger
-from schedular.schedul_task import periodic_job, load_credentials
-from utils.file_utils import get_last_batch_id, get_log_stats
+from schedular.schedul_task import (
+    start_scheduler, stop_scheduler, is_scheduler_running, 
+    get_scheduler_info, load_credentials, fetch_news
+)
+from utils.file_utils import (
+    get_last_batch_id, get_log_stats, get_database_metrics,
+    get_scheduler_status
+)
 from pipeline.fetch_news import TimestampBasedNewsIngestion
 from database.sql_connection import create_connection_from_config
 from pipeline.pipeline_runner import run_topic_pipeline
@@ -24,16 +30,11 @@ from pipeline.pipeline_runner import run_topic_pipeline
 # --- Load Env Variables ---
 load_dotenv("config/.env")
 
-# --- Global State for Scheduler ---
-if 'scheduler_running' not in st.session_state:
-    st.session_state.scheduler_running = False
-if 'scheduler_thread' not in st.session_state:
-    st.session_state.scheduler_thread = None
-
-# Add auto-refresh for dashboard
-if st.session_state.scheduler_running:
-    time.sleep(2)  # Small delay
-    st.rerun()  # Auto-refresh every 2 seconds when scheduler is running
+# --- Initialize Session State ---
+if 'last_refresh' not in st.session_state:
+    st.session_state.last_refresh = time.time()
+if 'auto_refresh' not in st.session_state:
+    st.session_state.auto_refresh = False
 
 # --- Logger Setup ---
 logger = setup_logger("streamlit_app")
@@ -66,6 +67,35 @@ def get_batch_data():
         logger.error(f"Error loading batch data: {e}")
         return pd.DataFrame()
 
+def get_scheduler_display_status():
+    """Get scheduler status for display"""
+    try:
+        scheduler_info = get_scheduler_info()
+        is_running = is_scheduler_running()
+        
+        if is_running:
+            return {
+                "status": "🟢 RUNNING",
+                "cycle_count": scheduler_info.get("cycle_count", 0),
+                "last_cycle": scheduler_info.get("last_cycle", "Never"),
+                "last_error": scheduler_info.get("last_error")
+            }
+        else:
+            return {
+                "status": "🔴 STOPPED",
+                "cycle_count": scheduler_info.get("cycle_count", 0),
+                "last_cycle": scheduler_info.get("last_cycle", "Never"),
+                "last_error": scheduler_info.get("last_error")
+            }
+    except Exception as e:
+        logger.error(f"Error getting scheduler status: {e}")
+        return {
+            "status": "❌ ERROR",
+            "cycle_count": 0,
+            "last_cycle": "Unknown",
+            "last_error": str(e)
+        }
+
 def check_database_status():
     """Check database connection status"""
     try:
@@ -96,41 +126,59 @@ st.sidebar.write(db_status)
 # Scheduler Control
 st.sidebar.subheader("📡 Background Scheduler")
 
-if st.sidebar.button("🚀 Start Scheduler", disabled=st.session_state.scheduler_running):
-    try:
-        # Start scheduler in background thread
-        def run_scheduler():
-            import os
-            os.environ['NEWS_API_KEY'] = load_credentials()
-            periodic_job()
-        
-        st.session_state.scheduler_thread = threading.Thread(target=run_scheduler, daemon=True)
-        st.session_state.scheduler_thread.start()
-        st.session_state.scheduler_running = True
-        st.sidebar.success("✅ Scheduler started!")
-        st.rerun()
-    except Exception as e:
-        st.sidebar.error(f"❌ Failed to start scheduler: {e}")
+# Get current scheduler status
+scheduler_status = get_scheduler_display_status()
+is_running = is_scheduler_running()
 
-if st.sidebar.button("🛑 Stop Scheduler", disabled=not st.session_state.scheduler_running):
-    st.session_state.scheduler_running = False
-    st.session_state.scheduler_thread = None
-    st.sidebar.success("✅ Scheduler stopped!")
-    st.rerun()
+# Ensure is_running is always boolean
+is_running = bool(is_running) if is_running is not None else False
 
-# Status indicator
-if st.session_state.scheduler_running:
-    st.sidebar.success("🟢 Scheduler: RUNNING")
-else:
-    st.sidebar.info("🔴 Scheduler: STOPPED")
+# Start/Stop buttons
+col1, col2 = st.sidebar.columns(2)
+
+with col1:
+    if st.button("🚀 Start", disabled=is_running, use_container_width=True):
+        try:
+            if start_scheduler():
+                st.sidebar.success("✅ Scheduler started!")
+                st.session_state.auto_refresh = True
+                time.sleep(1)  # Brief pause
+                st.rerun()
+            else:
+                st.sidebar.error("❌ Failed to start scheduler")
+        except Exception as e:
+            st.sidebar.error(f"❌ Error: {e}")
+
+with col2:
+    if st.button("🛑 Stop", disabled=not is_running, use_container_width=True):
+        try:
+            stop_scheduler()
+            st.sidebar.success("✅ Scheduler stopped!")
+            st.session_state.auto_refresh = False
+            time.sleep(1)  # Brief pause
+            st.rerun()
+        except Exception as e:
+            st.sidebar.error(f"❌ Error: {e}")
+
+# Status display
+st.sidebar.write(f"**Status:** {scheduler_status['status']}")
+if scheduler_status['cycle_count'] > 0:
+    st.sidebar.write(f"**Cycles:** {scheduler_status['cycle_count']}")
+if scheduler_status['last_error']:
+    st.sidebar.error(f"**Last Error:** {scheduler_status['last_error'][:50]}...")
+
+# Auto-refresh toggle
+st.session_state.auto_refresh = st.sidebar.checkbox(
+    "🔄 Auto-refresh", 
+    value=st.session_state.auto_refresh or is_running
+)
 
 # --- Navigation hint ---
 st.sidebar.markdown("---")
-st.sidebar.markdown("📄 **Other Pages:**")
-st.sidebar.markdown("- 🤖 Model Analysis")
-st.sidebar.markdown("- 📊 Performance Metrics") 
-st.sidebar.markdown("- 🏷️ Topic Analysis")
-st.sidebar.markdown("- ⚙️ System Overview")
+st.sidebar.markdown("📄 **Dashboard Pages:**")
+st.sidebar.markdown("- 📊 [Topic Analysis & Trends](Topic_Analysis_Trends)")
+st.sidebar.markdown("- ⚙️ [Model & Pipeline Analysis](Model_Pipeline_Analysis)")
+st.sidebar.markdown("- 📈 [Performance & System Overview](Performance_System_Overview)")
 
 # --- Testing Section ---
 st.sidebar.subheader("🧪 Testing")
@@ -140,8 +188,7 @@ if st.sidebar.button("🔬 Run Complete Flow Test"):
         with st.spinner("Running tests..."):
             try:
                 # Import test function
-                sys.path.append(os.path.join(os.path.dirname(__file__), 'testing'))
-                from testing.test_complete_flow import test_complete_flow
+                from test_complete_flow import test_complete_flow
                 
                 # Capture test output
                 import io
@@ -202,44 +249,37 @@ st.title("🧠 Topic Modeling Dashboard")
 col1, col2, col3, col4 = st.columns(4)
 
 try:
-    from testing.quick_status import quick_status
-    import io
-    from contextlib import redirect_stdout
-    
-    f = io.StringIO()
-    with redirect_stdout(f):
-        quick_status()
-    
-    status_output = f.getvalue()
-    
-    # Parse status for metrics
-    lines = status_output.split('\n')
-    batch_id = "None"
-    raw_count = preprocessed_count = topic_results = topics = 0
-    
-    for line in lines:
-        if "Last Batch ID:" in line:
-            batch_id = line.split(": ")[1]
-        elif "Raw articles:" in line:
-            raw_count = int(line.split(": ")[1])
-        elif "Preprocessed:" in line:
-            preprocessed_count = int(line.split(": ")[1])
-        elif "Topic results:" in line:
-            topic_results = int(line.split(": ")[1])
-        elif "Topics:" in line and "Topic results:" not in line:
-            topics = int(line.split(": ")[1])
+    # Get database metrics
+    metrics = get_database_metrics()
     
     with col1:
-        st.metric("📰 Raw Articles", raw_count)
+        st.metric("📰 Raw Articles", metrics.get("raw_articles", 0))
     with col2:
-        st.metric("🔄 Preprocessed", preprocessed_count)
+        st.metric("🔄 Preprocessed", metrics.get("preprocessed_articles", 0))
     with col3:
-        st.metric("🧠 Topic Results", topic_results)
+        st.metric("🧠 Topic Results", metrics.get("topic_results", 0))
     with col4:
-        st.metric("🏷️ Topics", topics)
+        st.metric("🏷️ Total Topics", metrics.get("total_topics", 0))
+    
+    # Show connection status
+    if metrics.get("connection_status") == "connected":
+        st.success("✅ Database connected")
+    elif metrics.get("connection_status") == "error":
+        st.error(f"❌ Database error: {metrics.get('error', 'Unknown')}")
+    else:
+        st.warning("⚠️ Database disconnected")
 
 except Exception as e:
-    st.error(f"❌ Status check failed: {e}")
+    st.error(f"❌ Error loading metrics: {e}")
+    # Fallback metrics
+    with col1:
+        st.metric("📰 Raw Articles", "--")
+    with col2:
+        st.metric("🔄 Preprocessed", "--")
+    with col3:
+        st.metric("🧠 Topic Results", "--")
+    with col4:
+        st.metric("🏷️ Total Topics", "--")
 
 # --- Recent Batches ---
 st.subheader("📊 Recent Batches")
@@ -263,10 +303,19 @@ with col1:
     if st.button("Fetch Latest News", type="secondary"):
         try:
             with st.spinner("📡 Fetching news..."):
-                from schedular.schedul_task import fetch_news
-                fetch_news()
-                st.success("✅ News fetched successfully!")
-                st.rerun()
+                # Load API key first
+                api_key = load_credentials()
+                if not api_key:
+                    st.error("❌ No API key found")
+                else:
+                    os.environ['NEWS_API_KEY'] = api_key
+                    success = fetch_news()
+                    if success:
+                        st.success("✅ News fetched successfully!")
+                        time.sleep(1)
+                        st.rerun()
+                    else:
+                        st.error("❌ Failed to fetch news")
         except Exception as e:
             st.error(f"❌ Error: {e}")
 
@@ -303,10 +352,30 @@ with st.expander("ℹ️ System Information"):
         st.write("**Database Status:**", db_status)
         
     with col2:
-        st.write("**Scheduler Status:**", "🟢 Running" if st.session_state.scheduler_running else "🔴 Stopped")
-        st.write("**Auto-refresh:**", "Enabled" if st.session_state.scheduler_running else "Disabled")
+        scheduler_info = get_scheduler_display_status()
+        st.write("**Scheduler Status:**", scheduler_info['status'])
+        st.write("**Scheduler Cycles:**", scheduler_info['cycle_count'])
+        st.write("**Auto-refresh:**", "Enabled" if st.session_state.auto_refresh else "Disabled")
 
-# --- Auto-refresh when scheduler is running ---
-if st.session_state.scheduler_running:
-    time.sleep(5)  # Refresh every 5 seconds
-    st.rerun()
+# --- Dashboard Quick Links ---
+st.subheader("🚀 Quick Access")
+col1, col2, col3 = st.columns(3)
+
+with col1:
+    if st.button("📊 Topic Analysis & Trends", use_container_width=True):
+        st.switch_page("pages/Topic_Analysis_Trends.py")
+
+with col2:
+    if st.button("⚙️ Model & Pipeline Analysis", use_container_width=True):
+        st.switch_page("pages/Model_Pipeline_Analysis.py")
+
+with col3:
+    if st.button("📈 Performance & System Overview", use_container_width=True):
+        st.switch_page("pages/Performance_System_Overview.py")
+
+# --- Auto-refresh logic ---
+if st.session_state.auto_refresh:
+    current_time = time.time()
+    if current_time - st.session_state.last_refresh > 5:  # Refresh every 5 seconds
+        st.session_state.last_refresh = current_time
+        st.rerun()
