@@ -24,7 +24,7 @@ else:
     print("❌ No .env API key found")
 
 # Use the correct API key (from secrets.toml)
-api_key = "a24fde1bb4b84191b11015795075f945"  # Your actual key
+api_key = ""  # Your actual key
 print(f"Testing with correct key: {api_key[:10]}...")
 
 # Test the API
