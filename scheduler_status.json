@@ -1,7 +1,6 @@
 {
-  "running": true,
-  "last_cycle": "2025-08-02T18:10:22.276852",
-  "cycle_count": 7,
+  "running": false,
+  "last_cycle": "2026-03-28T00:31:30.303958",
   "last_error": null,
-  "pid": 16452
+  "pid": null
 }
